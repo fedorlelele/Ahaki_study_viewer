@@ -17,6 +17,7 @@ extension FocusedValues {
 private struct SearchFilters: Equatable {
     let query: String
     let subject: String?
+    let subtopic: String?
     let examType: String?
     let session: Int?
 }
@@ -71,10 +72,11 @@ struct StudyWindow: View {
         }
         .focusedSceneValue(\.studyCommands, StudyCommandContext(run: perform, available: available))
         .task { settings.applyAppearance(); await model.monitor() }
-        .task(id: SearchFilters(query: model.query, subject: model.subject, examType: model.examType, session: model.session)) {
+        .task(id: SearchFilters(query: model.query, subject: model.subject, subtopic: model.subtopic,
+                                examType: model.examType, session: model.session)) {
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
             await model.search()
-            if !Task.isCancelled, model.bank != nil { announce("検索結果 \(model.results.count)問") }
+            if !Task.isCancelled, model.bank != nil { announce(model.resultStatus) }
         }
         .onChange(of: model.selectedID) { _, _ in
             speech.stop()
@@ -127,9 +129,10 @@ struct StudyWindow: View {
                     .font(settings.font(1, bold: true)).accessibilityAddTraits(.isHeader)
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField("キーワード・問題番号", text: $model.query)
+                    TextField("キーワード・問題番号・共有URL", text: $model.query)
                         .font(settings.font(-4)).textFieldStyle(.plain)
                         .accessibilityLabel("問題を検索").focused($focus, equals: .search)
+                        .accessibilityHint("キーワード、問題番号、またはASVの共有URLを入力します。")
                     if !model.query.isEmpty {
                         Button { model.query = ""; focus = .search } label: {
                             Label("検索語を消去", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
@@ -149,6 +152,11 @@ struct StudyWindow: View {
                             Text("すべての科目").tag(nil as String?)
                             ForEach(model.bank?.subjects ?? [], id: \.self) { Text($0).tag(Optional($0)) }
                         }
+                        Picker("小項目", selection: $model.subtopic) {
+                            Text("すべての小項目").tag(nil as String?)
+                            ForEach(model.availableSubtopics, id: \.self) { Text($0).tag(Optional($0)) }
+                        }
+                        .disabled(model.availableSubtopics.isEmpty)
                         Picker("回数", selection: $model.session) {
                             Text("すべての回").tag(nil as Int?)
                             ForEach(model.bank?.sessions ?? [], id: \.self) { Text("第\($0)回").tag(Optional($0)) }
@@ -158,7 +166,7 @@ struct StudyWindow: View {
                 } label: {
                     Text(hasFilters ? "絞り込み（適用中）" : "絞り込み").font(settings.font(-5))
                 }
-                Text("検索結果  \(model.results.count.formatted())問")
+                Text(model.resultStatus)
                     .font(settings.font(-5, bold: true)).foregroundStyle(.secondary)
             }.padding(16)
             Divider()
@@ -198,9 +206,10 @@ struct StudyWindow: View {
         }.background(.bar)
     }
 
-    private var hasFilters: Bool { model.subject != nil || model.examType != nil || model.session != nil }
+    private var hasFilters: Bool { model.subject != nil || model.subtopic != nil || model.examType != nil || model.session != nil }
     private func clearFilters() {
-        model.query = ""; model.subject = nil; model.examType = nil; model.session = nil
+        model.query = ""
+        model.clearCategoryFilters()
     }
     private func navigate(_ offset: Int) {
         model.move(offset)
