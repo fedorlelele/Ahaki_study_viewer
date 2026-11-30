@@ -132,3 +132,24 @@ test('submitting an ASV URL clears conflicting filters and displays the q serial
     assert.equal(AhakiStudy.readSharedSerialUrl(term), null);
   }
 });
+
+test('the detailed filter row puts its click target and padding on the native summary', t => {
+  const {JSDOM} = require('jsdom');
+  const dom = new JSDOM(html);
+  t.after(() => dom.window.close());
+  const {document, getComputedStyle} = dom.window;
+  const details = document.querySelector('.controls details.inline');
+  const summary = details.querySelector(':scope > summary');
+  assert.equal(summary.textContent.trim(), '詳細フィルタ');
+  const target = getComputedStyle(summary);
+  assert.ok(parseFloat(target.minHeight) >= 44);
+  assert.ok(parseFloat(target.paddingRight) > 0);
+  const frame = getComputedStyle(details);
+  for (const edge of ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']) {
+    assert.equal(parseFloat(frame[edge]) || 0, 0);
+  }
+  summary.click();
+  assert.ok(details.open);
+  details.querySelector('select').click();
+  assert.ok(details.open);
+});

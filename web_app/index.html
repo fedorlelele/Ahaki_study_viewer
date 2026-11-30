@@ -302,6 +302,16 @@
       .admin-menu[hidden] {
         display: none;
       }
+      .top-menu summary,
+      details.inline > summary:not(.inline-summary) {
+        min-height: 44px;
+        padding: 10px 12px;
+        cursor: pointer;
+      }
+      .top-menu details > summary {
+        display: list-item;
+        width: 100%;
+      }
       .admin-menu > summary {
         list-style: none;
       }
@@ -472,22 +482,15 @@
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-lg);
         background: var(--surface);
-        padding: var(--space-2) 10px;
       }
       .controls details.inline > summary {
-        list-style: none;
         cursor: pointer;
         font-size: 13px;
         color: var(--ink);
         font-weight: 500;
       }
-      .controls details.inline > summary::-webkit-details-marker {
-        display: none;
-      }
-      .controls details.inline[open] > summary {
-        margin-bottom: var(--space-2);
-      }
       .controls details.inline .row {
+        padding: 0 10px var(--space-2);
         display: flex;
         flex-wrap: wrap;
         gap: var(--space-3);
@@ -1860,8 +1863,8 @@
           width: 100%;
         }
       }
-      .saved-search { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface); }
-      .saved-search summary { cursor: pointer; }
+      .saved-search { margin: 12px 0; padding: 0 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface); }
+      .saved-search > summary { margin-inline: -12px; padding: 10px 12px; min-height: 44px; cursor: pointer; }
       .saved-search-controls, .result-study-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
       .result-study-actions[hidden] { display: none; }
       .saved-search-controls input, .saved-search-controls select { min-width: 0; max-width: 100%; flex: 1 1 200px; min-height: 44px; font: inherit; padding: 8px 10px; border: 1px solid var(--border-control); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface); }
