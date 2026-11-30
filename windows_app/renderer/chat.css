@@ -22,12 +22,13 @@
 #chat-question-id { margin: .12em 0 0; color: var(--muted); font-size: .90em; }
 #chat-close { flex: none; }
 .chat-session { display: flex; align-items: baseline; flex-wrap: wrap; gap: .1em .75em; padding-block-start: 0; border-bottom: 1px solid var(--line); }
-.chat-session #chat-login, .chat-session #chat-welcome, .chat-session details[open], #chat-state-message { width: 100%; }
+.chat-session #chat-login, .chat-session #chat-welcome, .chat-session details, #chat-state-message { width: 100%; }
 .chat-session p, .chat-composer p { margin: .3em 0; }
 #chat-panel summary { cursor: pointer; font-weight: 650; }
 #chat-account:not([hidden]), #chat-models:not([hidden]) { margin-block: .2em; }
 #chat-models summary { color: var(--accent); }
-#chat-panel details[open] { padding: .4em; border: 1px solid var(--line); border-radius: .35em; }
+#chat-panel details[open] { padding: 0 .4em .4em; border: 1px solid var(--line); border-radius: .35em; }
+#chat-panel details[open] > summary { margin-inline: -.4em; }
 #chat-panel label { display: block; margin-block: .26em; font-weight: 600; }
 #chat-panel select { display: block; width: 100%; margin-top: .12em; color: var(--ink); background: var(--surface); }
 #chat-panel option { font: inherit; }

@@ -72,7 +72,8 @@ body.chat-open { --chat-width: clamp(300px, 34vw, 550px); }
 #browse-open { display: block; width: 100%; margin-bottom: .6em; color: var(--accent); border-color: var(--accent); }
 #search::placeholder { color: var(--muted); opacity: 1; }
 #filters { margin: .55em 0; }
-summary { cursor: pointer; color: var(--accent); font-weight: 650; }
+summary { cursor: pointer; color: var(--accent); font-weight: 650; min-height: 36px; padding: .2em .4em; border-radius: var(--radius); }
+summary:hover { background: var(--accent-soft); }
 #filters label { display: grid; margin: .5em 0; }
 .search-status { padding: .65em 0 .45em; color: var(--muted); font-weight: 600; }
 #results { list-style: none; padding: 0 9px 10px; margin: 0; overflow: auto; flex: 1 0 5em; font-size: max(14px,.72rem); }
@@ -139,7 +140,8 @@ dialog::backdrop { background: rgb(9 25 27 / 48%); }
 .check-line { display: flex; align-items: baseline; gap: .5em; margin: .5em 0; }
 .help, #dictionary-state, #speech-state, #update-state { color: var(--muted); font-size: .92em; }
 #shortcut-list { margin: .6em 0; }
-.shortcut-line button { font-family: "Segoe UI",sans-serif; }
+.shortcut-line { width: 100%; text-align: start; }
+.shortcut-key { font-family: "Segoe UI",sans-serif; }
 @media (max-width: 1000px) {
   body.chat-open { --chat-width: clamp(270px, 35vw, 360px); }
 }

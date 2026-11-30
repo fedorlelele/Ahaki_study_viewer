@@ -26,6 +26,50 @@ async function launch() {
     await session.close(); throw e;
   }
 }
+async function clickRowEnd(page, control, rowSelector) {
+  await control.scrollIntoViewIfNeeded();
+  const point = await control.evaluate((el, selector) => {
+    const row = selector ? el.closest(selector) : el;
+    const right = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
+    const bounds = el.getBoundingClientRect();
+    return {x: right - 4, y: bounds.top + bounds.height / 2};
+  }, rowSelector);
+  await page.mouse.click(point.x, point.y);
+}
+
+async function checkDisclosure(page, id, rowSelector) {
+  const details = page.locator(id);
+  const summary = details.locator('summary');
+  for (const open of [true, false, true]) {
+    await clickRowEnd(page, summary, rowSelector);
+    assert.equal(await details.evaluate(el => el.open), open, id + ' toggles at the end of its row');
+  }
+  await summary.press('Space');
+  assert.ok(!await details.evaluate(el => el.open));
+}
+
+async function checkChatDisclosures(session, page) {
+  // Use a fixture account so both authenticated disclosures can be tested offline.
+  const state = await page.evaluate(() => window.asv.chat.invoke('state'));
+  await session.evaluate(({BrowserWindow}, previous) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const fixture = {...previous, accounts:[{id:'fixture', label:'テスト用'}],
+      activeAccountId:'fixture', canAsk:true, signedIn:true};
+    contents.ipc.handle('chat:request', (_e, name) => name === 'history' ? [] : fixture);
+    contents.send('chat:changed', {type:'state', state:fixture});
+  }, state);
+  try {
+    await checkDisclosure(page, '#chat-account', '.chat-session');
+    await checkDisclosure(page, '#chat-models', '.chat-composer');
+  } finally {
+    await session.evaluate(({BrowserWindow}, previous) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      contents.ipc.removeHandler('chat:request');
+      contents.send('chat:changed', {type:'state', state:previous});
+    }, state);
+  }
+}
+
 async function checkSharedQuestions(page) {
   const ids = [
     'A01-047','A17-040','A18-043','A23-037','A25-032','A34-023','A08-045','A11-047',
@@ -212,6 +256,7 @@ try {
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.choice),'1');
   await current.session.evaluate(({BrowserWindow}, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),originalSize);
+  await checkDisclosure(page, '#filters', '#filters');
   await checkSharedQuestions(page);
   await checkSubjectBrowse(page);
   await checkReadingNavigation(current.session, page);
@@ -231,8 +276,17 @@ try {
   await page.locator('#chat-panel').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id),'chat-prompt');
   assert.equal(await page.evaluate(async () => (await window.asv.chat.invoke('state')).signedIn),false);
+  await checkChatDisclosures(current.session, page);
   await page.locator('#chat-close').click();
   await page.locator('#settings-open').click();
+  const shortcut = page.locator('#shortcut-list [data-action=search]');
+  for (const side of ['label', 'end']) {
+    if (side === 'label') await shortcut.getByText('検索欄へ移動').click();
+    else await clickRowEnd(page, shortcut);
+    assert.match(await shortcut.getAttribute('aria-label'), /キーを入力/);
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await shortcut.getAttribute('aria-label'), /キーを入力/);
+  }
   await page.locator('#theme').selectOption('dark');
   await page.locator('#settings-close').click();
   if (process.platform === 'win32') {

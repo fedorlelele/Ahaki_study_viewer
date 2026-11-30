@@ -474,16 +474,16 @@ function refreshShortcutLabels() {
   }
   for (const el of $('shortcut-list').querySelectorAll('button[data-action]')) {
     const id = el.dataset.action;
-    el.textContent = assignment === id ? 'キーを入力…' : prefs.shortcuts[id];
-    el.setAttribute('aria-label', actions[id][0] + 'のキー割り当て。' + el.textContent);
+    const chord = assignment === id ? 'キーを入力…' : prefs.shortcuts[id];
+    el.querySelector('.shortcut-key').textContent = chord;
+    el.setAttribute('aria-label', actions[id][0] + 'のキー割り当て。' + chord);
   }
 }
 for (const [id, [label]] of Object.entries(actions)) {
-  const row = node('div', '', 'shortcut-line');
-  const button = node('button');
+  const button = node('button', '', 'shortcut-line');
   button.dataset.action = id;
-  row.append(node('span', label), button);
-  $('shortcut-list').append(row);
+  button.append(node('span', label), node('span', '', 'shortcut-key'));
+  $('shortcut-list').append(button);
 }
 $('shortcut-list').onclick = e => {
   const button = e.target.closest('button[data-action]');
