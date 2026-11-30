@@ -123,8 +123,8 @@ extension ExamQuestion {
         didSet {
             guard query != oldValue else { return }
             sharedSerials = QuestionBank.sharedSerials(in: query)
-            startAtFirstSharedQuestion = sharedSerials?.isEmpty == false
-            if startAtFirstSharedQuestion { clearCategoryFilters() }
+            startAtFirstQuestion = sharedSerials?.isEmpty == false
+            if startAtFirstQuestion { clearCategoryFilters() }
         }
     }
     @Published var subject: String? {
@@ -136,7 +136,7 @@ extension ExamQuestion {
     @Published private(set) var responses: [String: Int]
     private var positions: [String: Int] = [:]
     private var sharedSerials: [String]?
-    private var startAtFirstSharedQuestion = false
+    private var startAtFirstQuestion = false
     private let catalog: QuestionSync
     private let journalFile: URL
     private var journal: AnswerJournal?
@@ -246,6 +246,16 @@ extension ExamQuestion {
         session = nil
     }
 
+    func openSubject(_ subject: String, subtopic: String?, examType: String?) async {
+        query = ""
+        self.subject = subject
+        self.subtopic = subtopic
+        self.examType = examType
+        session = nil
+        startAtFirstQuestion = true
+        await search()
+    }
+
     var resultStatus: String {
         let count = "検索結果 \(results.count.formatted())問"
         guard let sharedSerials else { return count }
@@ -266,8 +276,8 @@ extension ExamQuestion {
               subtopic == self.subtopic, examType == self.examType, session == self.session else { return }
         positions = Dictionary(uniqueKeysWithValues: found.enumerated().map { ($0.element.id, $0.offset) })
         results = found
-        if startAtFirstSharedQuestion || selectedID.flatMap({ positions[$0] }) == nil { selectedID = found.first?.id }
-        startAtFirstSharedQuestion = false
+        if startAtFirstQuestion || selectedID.flatMap({ positions[$0] }) == nil { selectedID = found.first?.id }
+        startAtFirstQuestion = false
     }
     var index: Int? { selectedID.flatMap { positions[$0] } }
     var current: ExamQuestion? { index.map { results[$0] } }

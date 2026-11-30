@@ -99,6 +99,50 @@ final class QuestionBankTests: XCTestCase {
         XCTAssertTrue(bank.search("https://example.org/?q=B02-003,A01-001").isEmpty)
     }
 
+    @MainActor func testSubjectBrowserBuildsScopedListsAndOpensFirstMatchingQuestion() async throws {
+        let massageExam = "あん摩マッサージ指圧師", acupunctureExam = "はり師・きゆう師"
+        var acupuncture = row("B01-001")
+        acupuncture["exam_type"] = acupunctureExam
+        acupuncture["subtopics"] = ["体温", "循環"]
+        var unclassified = row("A02-001")
+        unclassified["subject"] = "解剖学"
+        unclassified.removeValue(forKey: "subtopics")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try snapshot([row(), acupuncture, row("A01-002"), unclassified]).write(to: directory.appendingPathComponent("questions.json"))
+        let model = StudySession(directory: directory)
+        await model.load()
+        let bank = try XCTUnwrap(model.bank)
+        XCTAssertEqual(SubjectBrowseStep.subjects.options(in: bank).map(\.id), ["生理学", "解剖学"])
+        XCTAssertEqual(SubjectBrowseStep.subtopics("生理学").options(in: bank).map(\.id), ["", "体温", "循環"])
+        XCTAssertEqual(SubjectBrowseStep.subtopics("解剖学").options(in: bank).map(\.id), [""])
+        let exams = SubjectBrowseStep.exams("生理学", "体温").options(in: bank)
+        XCTAssertEqual(exams.map(\.id), [acupunctureExam])
+        XCTAssertTrue(try XCTUnwrap(exams.first).label.contains("鍼灸"))
+        XCTAssertEqual(SubjectBrowseStep.exams("生理学", "循環").options(in: bank).map(\.id), ["", massageExam, acupunctureExam])
+
+        model.query = "https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q=A01-002"
+        model.session = 1
+        await model.search()
+        XCTAssertEqual(model.current?.id, "A01-002")
+        await model.openSubject("生理学", subtopic: "循環", examType: massageExam)
+        XCTAssertEqual(model.query, "")
+        XCTAssertNil(model.session)
+        XCTAssertEqual(model.results.map(\.id), ["A01-001", "A01-002"])
+        XCTAssertEqual(model.current?.id, "A01-001")
+        model.move(1)
+        await model.openSubject("生理学", subtopic: "循環", examType: massageExam)
+        XCTAssertEqual(model.current?.id, "A01-001")
+        await model.openSubject("生理学", subtopic: nil, examType: nil)
+        XCTAssertEqual(model.results.map(\.id), ["A01-001", "B01-001", "A01-002"])
+        await model.openSubject("解剖学", subtopic: nil, examType: nil)
+        XCTAssertEqual(model.current?.id, "A02-001")
+        model.query = "https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q=B01-001,A01-001"
+        await model.search()
+        XCTAssertEqual(model.results.map(\.id), ["B01-001", "A01-001"])
+    }
+
     @MainActor func testPastingTheSharedExamOpensFirstQuestionAndNavigatesInExactOrder() async throws {
         let ids = ["A01-047", "A17-040", "A18-043", "A23-037", "A25-032", "A34-023", "A08-045", "A11-047",
                    "A18-040", "A20-040", "A26-030", "A28-031", "A02-045", "A09-047", "A14-042", "A15-040",
