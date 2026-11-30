@@ -30,6 +30,8 @@ struct StudyWindow: View {
     @State private var chatFocusRequest = 0
     @State private var hidSearchForChat = false
     @State private var showFilters = false
+    @State private var showingSubjectBrowser = false
+    @State private var focusBrowsedQuestion = false
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var focus: Focus?
     @AccessibilityFocusState private var headingFocused: Bool
@@ -71,6 +73,20 @@ struct StudyWindow: View {
             }
         }
         .focusedSceneValue(\.studyCommands, StudyCommandContext(run: perform, available: available))
+        .sheet(isPresented: $showingSubjectBrowser, onDismiss: {
+            if focusBrowsedQuestion {
+                focusBrowsedQuestion = false
+                focus = .results
+                headingFocused = true
+            }
+        }) {
+            if let bank = model.bank {
+                SubjectBrowser(bank: bank) { subject, subtopic, examType in
+                    await model.openSubject(subject, subtopic: subtopic, examType: examType)
+                    focusBrowsedQuestion = true
+                }
+            }
+        }
         .task { settings.applyAppearance(); await model.monitor() }
         .task(id: SearchFilters(query: model.query, subject: model.subject, subtopic: model.subtopic,
                                 examType: model.examType, session: model.session)) {
@@ -142,6 +158,9 @@ struct StudyWindow: View {
                 .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(focus == .search ? Color.accentColor : .secondary.opacity(0.5),
                                                                   lineWidth: focus == .search ? 2 : 1))
+                Button { showingSubjectBrowser = true } label: {
+                    Label("教科から探す", systemImage: "books.vertical")
+                }.font(settings.font(-4)).disabled(model.bank == nil)
                 DisclosureGroup(isExpanded: $showFilters) {
                     VStack(alignment: .leading) {
                         Picker("試験", selection: $model.examType) {
@@ -243,6 +262,7 @@ struct StudyWindow: View {
     }
 
     private func available(_ action: StudyAction) -> Bool {
+        guard !showingSubjectBrowser else { return false }
         if let number = action.choiceNumber {
             return model.choice == nil && (model.current?.choices.indices.contains(number - 1) == true)
         }
