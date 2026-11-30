@@ -73,6 +73,14 @@
         max-width: 860px;
         margin: 0 auto;
       }
+      .browse-options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+        gap: 10px;
+        padding: 0;
+        list-style: none;
+      }
+      .browse-options button { width: 100%; min-height: 48px; text-align: left; }
       .guide {
         border: 2px solid var(--border-strong);
         padding: 12px 14px;
@@ -268,7 +276,7 @@
       <h1>Ahaki かんたんビュー</h1>
       <div class="subtitle">視覚障害者・音声操作向けの簡易インターフェース</div>
       <div class="top-actions">
-        <a href="./index.html">高機能ビューを開く</a>
+        <a id="mainViewLink" href="./index.html">高機能ビューを開く</a>
         <a href="./print_export.html">プリント作成ビュー</a>
         <a id="analyticsMenuLink" href="./analytics.html" hidden>データ分析へ</a>
         <details id="desktopDownloads" hidden>
@@ -277,6 +285,15 @@
       </div>
     </header>
     <main id="main" class="container" tabindex="-1">
+      <section id="subjectBrowser" aria-labelledby="browseHeading" hidden>
+        <h2 id="browseHeading" tabindex="-1">教科を選ぶ</h2>
+        <p id="browsePath" hidden></p>
+        <ul id="browseOptions" class="browse-options" role="list"></ul>
+        <div class="row">
+          <button type="button" id="browseBack" hidden>戻る</button>
+          <a id="browseReturn" href="./index.html">検索に戻る</a>
+        </div>
+      </section>
       <section class="guide" id="stepGuide" aria-label="操作説明">
         <strong>操作手順</strong>
         <ol>
@@ -287,7 +304,7 @@
           <li>Tabキーで次の項目に移動できます。</li>
         </ol>
         <div class="row">
-          <button id="guideNext">開始</button>
+          <button id="guideNext" disabled>開始</button>
           <button id="resumeBtn" type="button" hidden>前回の続きから再開する</button>
           <button class="topBtn">トップへ戻る</button>
         </div>
@@ -437,6 +454,7 @@
 	      const state = {
 	        questions: [],
         subtopicsBySubject: {},
+        browseSubjects: false,
         examTypes: [],
         filtered: [],
         currentIndex: 0,
@@ -776,12 +794,71 @@
         return String(value || "").replace(/きゆう師/g, "きゅう師");
       }
 
-      function showStep(step) {
+      function renderSubjectBrowser(step, restoreFocus) {
+        const heading = document.getElementById("browseHeading");
+        const path = document.getElementById("browsePath");
+        const options = document.getElementById("browseOptions");
+        const back = document.getElementById("browseBack");
+        const subject = subjectSelect.value;
+        const subtopic = subtopicSelect.value;
+        const isSubject = step === "subject";
+        const isTopic = step === "subtopic";
+        const select = isSubject ? subjectSelect : isTopic ? subtopicSelect : examTypeSelect;
+        heading.textContent = isSubject ? "教科を選ぶ" : isTopic ? "小項目を選ぶ" : "試験を選ぶ";
+        path.hidden = isSubject;
+        path.textContent = isTopic ? subject : [subject, subtopic || "すべての小項目"].join(" → ");
+        back.hidden = isSubject;
+        back.textContent = isTopic ? "教科に戻る" : "小項目に戻る";
+        back.onclick = () => showStep(isTopic ? "subject" : "subtopic", true);
+
+        let items = Array.from(select.options, option => ({ value: option.value, label: option.text }));
+        if (isSubject) {
+          items = items.filter(item => item.value);
+        } else if (isTopic) {
+          items[0].label = "すべての小項目";
+        } else {
+          const exams = new Set(state.questions.filter(q => q.subject === subject &&
+            (!subtopic || (q.subtopics || []).includes(subtopic))).map(q => q.exam_type));
+          items = items.filter(item => exams.has(item.value) || (!item.value && exams.size > 1));
+          for (const item of items) {
+            if (!item.value) item.label = "両方の試験";
+            else if (item.label.includes("はり師")) item.label = "鍼灸（" + item.label + "）";
+            else if (item.label.includes("あん摩")) item.label = "あん摩（" + item.label + "）";
+          }
+        }
+
+        options.replaceChildren();
+        let focusTarget = heading;
+        for (const {value, label} of items) {
+          const li = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.onclick = () => {
+            select.value = value;
+            if (isSubject) updateState();
+            if (isSubject || isTopic) showStep(isSubject ? "subtopic" : "exam");
+            else beginCurrentSearch();
+          };
+          if (restoreFocus && value === select.value) focusTarget = button;
+          li.append(button);
+          options.append(li);
+        }
+        focusTarget.focus();
+      }
+
+      function showStep(step, restoreFocus = false) {
+        const browse = state.browseSubjects && ["subject", "subtopic", "exam"].includes(step);
+        document.getElementById("subjectBrowser").hidden = !browse;
         stepGuide.hidden = step !== "guide";
-        stepSubject.hidden = step !== "subject";
-        stepSubtopic.hidden = step !== "subtopic";
-        stepExamType.hidden = step !== "exam";
+        stepSubject.hidden = browse || step !== "subject";
+        stepSubtopic.hidden = browse || step !== "subtopic";
+        stepExamType.hidden = browse || step !== "exam";
         if (summarySection) summarySection.hidden = true;
+        if (browse) {
+          renderSubjectBrowser(step, restoreFocus);
+          return;
+        }
         setTimeout(() => {
           if (step === "guide") {
             guideNext.focus();
@@ -1707,7 +1784,7 @@
           clearSavedSession();
         }
         setStatus("");
-        showStep("guide");
+        showStep(state.browseSubjects ? "subject" : "guide");
         updateState();
         updateResumeControls();
       }
@@ -1824,15 +1901,34 @@
 	        });
 	      }
 
-	      loadData().then(() => {
+      const entryUrl = new URL(window.location.href);
+      state.browseSubjects = entryUrl.searchParams.get("browse") === "subject" && !entryUrl.searchParams.has("studySet");
+      if (state.browseSubjects) {
+        stepGuide.hidden = true;
+        // Treat this as an entry point; reload offers the normal session resume screen.
+        entryUrl.searchParams.delete("browse");
+        window.history.replaceState(null, "", entryUrl);
+        if (document.referrer) {
+          const from = new URL(document.referrer);
+          if (from.origin === entryUrl.origin &&
+              [new URL("./", entryUrl).pathname, new URL("./index.html", entryUrl).pathname].includes(from.pathname)) {
+            document.getElementById("browseReturn").href = from.href;
+            document.getElementById("mainViewLink").href = from.href;
+          }
+        }
+      }
+      loadData().then(() => {
 	        loadAnsweredState();
 	        updateState();
         updateResumeControls();
-        showStep("guide");
+        guideNext.disabled = false;
         const versionInfo = document.getElementById("questionVersionInfo");
         if (versionInfo) versionInfo.textContent = [AhakiQuestions.manifestVersionText(state.questionManifest), state.overrideLoadWarning].filter(Boolean).join(" / ");
         copyAllBtn.disabled = false;
-        if (!loadIncomingStudySet()) setStatus(state.overrideLoadWarning || "");
+        if (!loadIncomingStudySet()) {
+          showStep(state.browseSubjects ? "subject" : "guide");
+          setStatus(state.overrideLoadWarning || "");
+        }
       }).catch((err) => {
         console.error("問題データの読み込みに失敗しました。", err);
         setStatus("問題データの読み込みに失敗しました。通信環境を確認して、ページを再読み込みしてください。");

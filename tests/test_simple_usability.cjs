@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { JSDOM } = require('jsdom');
 const vm = require('node:vm');
 const Q = require('../web_app/shared/questions.js');
 const Study = require('../web_app/shared/study-tools.js');
@@ -50,6 +51,54 @@ test('simple search starts the ordered URL set and retains ordinary keyword filt
   ctx.showAnsweredToggle.checked = true;
   ctx.beginCurrentSearch();
   assert.deepEqual(Array.from(ctx.state.activeSessionSerials), [a.serial]);
+});
+
+test('subject entry waits for data, offers matching exams, and opens the selected questions', async t => {
+  const main = new JSDOM(fs.readFileSync(require.resolve('../web_app/index.html'), 'utf8'));
+  t.after(() => main.window.close());
+  const link = main.window.document.querySelector('.search-actions a');
+  assert.equal(link.textContent, '教科から探す');
+  const search = 'https://asv.test/web_app/?q=A01-001';
+  const page = new JSDOM(html, { url: new URL(link.getAttribute('href'), search).href, referrer: search, runScripts: 'outside-only' });
+  t.after(() => page.window.close());
+  const { window } = page, { document } = window;
+  const get = id => document.getElementById(id);
+  const buttons = () => Array.from(get('browseOptions').querySelectorAll('button'));
+  const pick = label => buttons().find(btn => btn.textContent === label).click();
+  let releaseData;
+  const dataset = new Promise(resolve => { releaseData = resolve; });
+  window.fetch = async url => String(url).endsWith('/questions.json')
+    ? { ok: true, json: () => dataset } : { ok: false };
+  for (const file of ['questions.js', 'study-tools.js', 'desktop-downloads.js']) {
+    window.eval(fs.readFileSync(require.resolve('../web_app/shared/' + file), 'utf8'));
+  }
+  window.eval(document.querySelector('script:not([src])').textContent);
+  assert.equal(get('stepGuide').hidden, true);
+  assert.equal(get('guideNext').disabled, true);
+  const am = 'あん摩マッサージ指圧師', acu = 'はり師・きゆう師';
+  releaseData([{...a, subject: '生理学', subtopics: ['呼吸'], exam_type: am},
+    {...b, subject: '生理学', subtopics: ['体温'], exam_type: acu}]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('subjectBrowser').hidden, false);
+  assert.equal(get('browseReturn').href, search);
+  assert.equal(get('mainViewLink').href, search);
+  assert.equal(document.activeElement, get('browseHeading'));
+  pick('生理学');
+  pick('体温');
+  assert.deepEqual(buttons().map(btn => btn.textContent), ['鍼灸（はり師・きゅう師）']);
+  get('browseBack').click();
+  assert.equal(document.activeElement.textContent, '体温');
+  get('browseBack').click();
+  assert.equal(document.activeElement.textContent, '生理学');
+  pick('生理学');
+  pick('すべての小項目');
+  assert.equal(buttons().length, 3);
+  pick('あん摩（あん摩マッサージ指圧師）');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('questionSection').hidden, false);
+  assert.match(get('metaText').textContent, /A01-001/);
+  assert.match(get('progressIndicator').textContent, /1 \/ 1/);
+  assert.equal(window.location.search, '');
 });
 
 function sessionContext(incoming, saved = null) {

@@ -373,7 +373,7 @@
         gap: var(--space-2);
         flex-wrap: nowrap;
       }
-      .search-actions button {
+      .search-actions > * {
         white-space: nowrap;
         min-width: 84px;
       }
@@ -1276,7 +1276,7 @@
         .search-actions {
           flex-wrap: wrap;
         }
-        .search-actions button {
+        .search-actions > * {
           flex: 1 1 120px;
         }
         .toolbar.main {
@@ -1847,7 +1847,7 @@
         .search-actions {
           width: 100%;
         }
-        .search-actions button {
+        .search-actions > * {
           flex: 1;
         }
       }
@@ -1855,7 +1855,7 @@
         .search-actions {
           flex-wrap: wrap;
         }
-        .search-actions button {
+        .search-actions > * {
           flex: 1 1 100%;
           width: 100%;
         }
@@ -2203,6 +2203,7 @@
         <div class="search-actions">
           <button id="searchBtn" class="btn-primary" aria-label="検索を実行">検索</button>
           <button id="resetBtn" class="btn-tertiary" aria-label="検索条件をリセット">リセット</button>
+          <a class="btn-secondary" href="./simple.html?browse=subject">教科から探す</a>
         </div>
       </div>
       <div id="tagDisambiguationBox" class="tag-disambiguation" hidden aria-live="polite"></div>
