@@ -50,6 +50,30 @@
     }
     return result;
   }
+  function readSerialList(value) {
+    if (!/^[AB]\d/i.test(value || "")) return null;
+    const serials = value.split(",").map(item => item.trim().toUpperCase());
+    if (!serials.every(serial => SERIAL_PATTERN.test(serial))) return null;
+    const unique = Array.from(new Set(serials));
+    return unique.length <= MAX_QUESTIONS ? unique : null;
+  }
+
+  function readSharedSerialUrl(input) {
+    const text = String(input || "").trim();
+    if (!/^https?:\/\//i.test(text)) return null;
+    try {
+      const url = new URL(text.replace(/\\&/g, "&"));
+      const localViewer = root.location && url.origin === root.location.origin &&
+        url.pathname.replace(/\/(?:index\.html)?$/, "") === root.location.pathname.replace(/\/(?:index\.html|simple\.html)?$/, "");
+      const publicViewer = url.origin === "https://fedorlelele.github.io" &&
+        /^\/Ahaki_study_viewer\/web_app(?:\/index\.html|\/)?$/.test(url.pathname);
+      if ((!publicViewer && !localViewer) || url.username || url.password) return null;
+      return readSerialList((url.searchParams.get("q") || "").trim());
+    } catch {
+      return null;
+    }
+  }
+
   function readBundle(raw, now = Date.now()) {
     if (typeof raw !== "string" || raw.length > 250000) throw new Error("引き継ぎデータが正しくありません。");
     const value = JSON.parse(raw);
@@ -232,5 +256,5 @@
     const presets = readPresets(true);
     writePresets(presets.filter(item => item.id !== id));
   }
-  return { readHandoff, orderQuestions, saveHandoff, bindCopyFormat, getCopyMode, getCopyFormat, setCopyFormat, getSkipAnswerConfirmation, setSkipAnswerConfirmation, listSearchPresets, saveSearchPreset, deleteSearchPreset };
+  return { readSerialList, readSharedSerialUrl, readHandoff, orderQuestions, saveHandoff, bindCopyFormat, getCopyMode, getCopyFormat, setCopyFormat, getSkipAnswerConfirmation, setSkipAnswerConfirmation, listSearchPresets, saveSearchPreset, deleteSearchPreset };
 });

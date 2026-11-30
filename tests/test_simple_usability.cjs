@@ -31,6 +31,27 @@ function element() {
 const a = { serial: 'A01-001', stem: '問題A', choices: ['A1', 'A2'], answer_indices: [1], explanation_latest: 'Aの解説', case_text: '症例A' };
 const b = { serial: 'A01-002', stem: '問題B', choices: ['B1', 'B2'], answer_indices: [2], explanation_latest: 'Bの解説' };
 const orderQuestions = Study.orderQuestions;
+
+test('simple search starts the ordered URL set and retains ordinary keyword filtering', () => {
+  const keywordInput = { value: 'https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q=A01-002%2CA99-999%2CA01-001%2CA01-002&rseed=42' };
+  const ctx = vm.createContext({
+    AhakiStudy: Study, keywordInput, subjectSelect: {value:'脊髄'}, subtopicSelect:{value:'反射'},
+    examTypeSelect:{value:'B'}, orderSelect:{value:'old'}, showAnsweredToggle:{checked:false},
+    state:{questions:[a,b], currentIndex:9}, setStatus(){}, clearSavedSession(){},
+    trackSimpleSearchSubmitted(){}, trackAnalyticsEvent(){}, updateJumpOptions(){}, showStep(){}, renderQuestion(){}
+  });
+  addFunctions(ctx, ['filterQuestions','beginCurrentSearch','buildFilterHeader']);
+  ctx.beginCurrentSearch();
+  assert.deepEqual(Array.from(ctx.state.activeSessionSerials), [b.serial, a.serial]);
+  assert.equal(ctx.state.currentIndex, 0);
+  assert.equal(ctx.buildFilterHeader(), '共有URLの問題（2問・問題番号の入力順）');
+  keywordInput.value = '問題A 症例A';
+  ctx.subjectSelect.value = ctx.subtopicSelect.value = ctx.examTypeSelect.value = '';
+  ctx.showAnsweredToggle.checked = true;
+  ctx.beginCurrentSearch();
+  assert.deepEqual(Array.from(ctx.state.activeSessionSerials), [a.serial]);
+});
+
 function sessionContext(incoming, saved = null) {
   const data = new Map(saved ? [['session', JSON.stringify(saved)]] : []);
   const ctx = vm.createContext({ AhakiQuestions: Q, AhakiStudy: { readHandoff: () => incoming, orderQuestions },

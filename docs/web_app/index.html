@@ -2197,7 +2197,7 @@
     <div class="controls" role="search" aria-label="検索と絞り込み">
       <div class="search-row">
         <div class="search-input-wrap">
-          <input id="keyword" type="text" placeholder="キーワード検索（例: 関節リウマチ　#血液凝固　A30-040）" aria-label="キーワード検索" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="searchHistoryPanel" />
+          <input id="keyword" type="text" placeholder="キーワード、#タグ、問題番号、ASVの共有URL" aria-label="キーワード検索（ASVの共有URLも入力できます）" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-controls="searchHistoryPanel" />
           <div id="searchHistoryPanel" class="search-history" role="listbox" aria-label="検索履歴" hidden></div>
         </div>
         <div class="search-actions">
@@ -2271,6 +2271,7 @@
       </span>
 	      <select id="sortSession" aria-label="並び替え">
 	        <option value="random" selected>ランダム</option>
+	        <option id="listedSortOption" value="listed" disabled>問題番号の入力順</option>
 	        <option value="desc">新しい順</option>
 	        <option value="asc">古い順</option>
 	        <option value="qa_desc">Q&A追加順</option>
@@ -2304,8 +2305,8 @@
     <script src="https://cdn.jsdelivr.net/npm/katex@0.18.7/dist/katex.min.js" integrity="sha256-EKkbR5zZJ0Rs62BAn7DXK10NBer0RsnlL6/WQFjIRUA=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
-    <script src="./shared/desktop-downloads.js?v=4"></script>
-    <script src="./shared/study-tools.js"></script>
+    <script src="./shared/desktop-downloads.js?v=5"></script>
+    <script src="./shared/study-tools.js?v=2"></script>
     <script src="./shared/markdown.js"></script>
     <script>
       window.mountDesktopDownloads();
@@ -3465,7 +3466,16 @@
 
       function runKeywordSearch() {
         const { input } = getSearchHistoryElements();
-        if (input) addSearchHistoryTerm(input.value);
+        if (input) {
+          addSearchHistoryTerm(input.value);
+          const serials = AhakiStudy.readSharedSerialUrl(input.value);
+          if (serials) {
+            resetNonKeywordFilters();
+            document.getElementById("answeredFilter").value = "all";
+            input.value = serials.join(",");
+            document.getElementById("sortSession").value = "listed";
+          }
+        }
         closeSearchHistoryPanel();
         resetResultViewState();
         renderResults(filterQuestions());
@@ -3476,11 +3486,7 @@
         const { input } = getSearchHistoryElements();
         if (!input) return;
         input.value = term;
-        addSearchHistoryTerm(term);
-        closeSearchHistoryPanel();
-        renderTagDisambiguationHints();
-        renderResults(filterQuestions());
-        syncSearchQueryToUrl();
+        runKeywordSearch();
         input.focus();
       }
 
@@ -6229,6 +6235,10 @@
             randomSeed: normalizeRandomSeedParamValue(read("rseed")),
             page: normalizePositiveIntParamValue(read("page")),
           };
+          if (AhakiStudy.readSerialList(stateFromUrl.keyword)) {
+            if (stateFromUrl.sort === undefined) stateFromUrl.sort = "listed";
+            if (stateFromUrl.sort === "listed" && stateFromUrl.answered === undefined) stateFromUrl.answered = "all";
+          }
           return stateFromUrl;
         } catch (_err) {
           return empty;
@@ -6355,7 +6365,7 @@
             url.searchParams.delete("answered");
           }
 
-          if (sort && sort !== "random") {
+          if (sort && (sort !== "random" || AhakiStudy.readSerialList(keyword))) {
             url.searchParams.set("sort", sort);
           } else {
             url.searchParams.delete("sort");
@@ -6401,7 +6411,11 @@
         const sessionFromRaw = document.getElementById("sessionFrom").value;
         const sessionToRaw = document.getElementById("sessionTo").value;
         const progressStateFilter = document.getElementById("progressStateFilter").value;
-        const sortSession = document.getElementById("sortSession").value;
+        const serials = AhakiStudy.readSerialList(keyword);
+        const sortSelect = document.getElementById("sortSession");
+        document.getElementById("listedSortOption").disabled = !serials;
+        if (sortSelect.value === "listed" && !serials) sortSelect.value = "random";
+        const sortSession = sortSelect.value;
         const needExplanation = false;
         const needTags = false;
         const needSubtopics = false;
@@ -6412,7 +6426,11 @@
         const sessionFrom = sessionFromRaw ? Number(sessionFromRaw) : null;
         const sessionTo = sessionToRaw ? Number(sessionToRaw) : null;
 
-        const advanced = buildAdvancedSearchState(keyword);
+        const listed = sortSession === "listed";
+        const candidates = listed
+          ? serials.map(serial => state.questionBySerial[serial]).filter(Boolean)
+          : state.questions;
+        const advanced = buildAdvancedSearchState(listed ? "" : keyword);
         const activeSubjects = advanced.commandSubjects.length
           ? advanced.commandSubjects
           : (subject ? [subject] : []);
@@ -6430,7 +6448,7 @@
           });
         }
 
-        const filtered = uniqueQuestionsBySerial(state.questions.filter(q => {
+        const filtered = uniqueQuestionsBySerial(candidates.filter(q => {
           const effective = applyOverridesToQuestion(q);
           if (serialSet && !serialSet.has(effective.serial)) return false;
           if (activeExamTypes.length && !activeExamTypes.some((type) => effective.serial.startsWith(type))) return false;
@@ -6617,6 +6635,7 @@
       function getSortLabel(value) {
         const sortLabels = {
           random: "ランダム",
+          listed: "問題番号の入力順",
           asc: "古い順",
           desc: "新しい順",
           qa_desc: "Q&A追加順",

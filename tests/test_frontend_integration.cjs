@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const Q = require('../web_app/shared/questions.js');
+const AhakiStudy = require('../web_app/shared/study-tools.js');
 const web = path.join(__dirname,'../web_app');
 function html(name){return fs.readFileSync(path.join(web,name),'utf8');}
 function fn(name, functionName){
@@ -76,7 +77,7 @@ test('main initial data load applies cloud text/tags before any search or serial
  const staticQuestion={serial:'A01-001',subject:'生理学',stem:'旧問題',tags:['旧タグ'],subtopics:['旧項目'],choices:['1','2'],answer_indices:[1]};
  const row={serial:staticQuestion.serial,stem:'訂正済問題',tags:['新タグ'],subtopics:['新項目'],updated_at:'2026-09-06T01:00:00Z',synced_at:'2026-09-06T02:00:00Z'};
  const inputs={keyword:'訂正済問題',subjectSelect:'',subtopicSelect:'',examTypeSelect:'',sessionFrom:'',sessionTo:'',progressStateFilter:'',sortSession:'asc',answeredFilter:'all'};
- const ctx=vm.createContext({console,AhakiQuestions:Q,state:{qaSerials:new Set(),qaLatestBySerial:{},deepDiveLatestBySerial:{},tagViewCounts:{},overridesBySerial:{},disabledTags:new Set()},loadQuestionsWithFallback:async()=>[staticQuestion],loadAllQuestionOverrides:async()=>[row],loadTagCatalogLight:async()=>[],fetch:async()=>({ok:true,json:async()=>({})}),buildTagEquivalentMap:()=>({}),buildSubtopicsBySubject:()=>({}),resolvedQuestionCache:new Map(),filterDisabledTags:x=>x,getExplanationMetadata:()=>({}),normalizeAscii:x=>x,isRoleAtLeast:()=>false,document:{getElementById:id=>({value:inputs[id]})},buildAdvancedSearchState:()=>({commandSubjects:[],commandSubtopics:[],commandExamTypes:[],commandSessionRules:[],hasKeywordTerms:true,keywordRpn:[{type:'TERM',term:{kind:'text',value:'訂正済問題'}}]})});
+ const ctx=vm.createContext({console,AhakiQuestions:Q,AhakiStudy,state:{qaSerials:new Set(),qaLatestBySerial:{},deepDiveLatestBySerial:{},tagViewCounts:{},overridesBySerial:{},disabledTags:new Set()},loadQuestionsWithFallback:async()=>[staticQuestion],loadAllQuestionOverrides:async()=>[row],loadTagCatalogLight:async()=>[],fetch:async()=>({ok:true,json:async()=>({})}),buildTagEquivalentMap:()=>({}),buildSubtopicsBySubject:()=>({}),resolvedQuestionCache:new Map(),filterDisabledTags:x=>x,getExplanationMetadata:()=>({}),normalizeAscii:x=>x,isRoleAtLeast:()=>false,document:{getElementById:id=>({value:inputs[id]})},buildAdvancedSearchState:()=>({commandSubjects:[],commandSubtopics:[],commandExamTypes:[],commandSessionRules:[],hasKeywordTerms:true,keywordRpn:[{type:'TERM',term:{kind:'text',value:'訂正済問題'}}]})});
  addFunctions(ctx,'index.html',['loadData','filterQuestions','uniqueQuestionsBySerial','applyOverridesToQuestion','evaluateKeywordRpn']);
  await ctx.loadData();
  assert.deepEqual(Array.from(ctx.filterQuestions(),q=>q.serial),['A01-001']);
@@ -140,7 +141,7 @@ test('main initial cloud metadata and badges agree for approvals, named models a
  const question=(serial)=>({serial,stem:'問',subject:'生理学',tags:[],subtopics:[],explanation_latest:'元解説',explanation_latest_source:'model:OldModel',explanation_latest_model_name:'OldModel',explanation_latest_review_status:'ai'});
  const published={...question('A01-003'),explanation_latest_source:'model:PublishedModel:checked',explanation_latest_model_name:'PublishedModel',explanation_latest_review_status:'teacher_approved',override_updated_at:'2026-09-06T01:00:00Z'};
  const rows=[{serial:'A01-001',explanation_source:'llm_checked'},{serial:'A01-002',explanation_source:'model:NewModel:checked'},{serial:'A01-003',explanation_source:'model:ObsoleteModel',updated_at:published.override_updated_at}];
- const ctx=vm.createContext({console,AhakiQuestions:Q,state:{qaSerials:new Set(),qaLatestBySerial:{},deepDiveLatestBySerial:{},tagViewCounts:{},overridesBySerial:Object.fromEntries(rows.map(row=>[row.serial,row])),disabledTags:new Set()},loadQuestionsWithFallback:async()=>[question('A01-001'),question('A01-002'),published],loadAllQuestionOverrides:async()=>rows,loadTagCatalogLight:async()=>[],fetch:async()=>({ok:true,json:async()=>({})}),buildTagEquivalentMap:()=>({}),buildSubtopicsBySubject:()=>({}),resolvedQuestionCache:new Map(),filterDisabledTags:x=>x});
+ const ctx=vm.createContext({console,AhakiQuestions:Q,AhakiStudy,state:{qaSerials:new Set(),qaLatestBySerial:{},deepDiveLatestBySerial:{},tagViewCounts:{},overridesBySerial:Object.fromEntries(rows.map(row=>[row.serial,row])),disabledTags:new Set()},loadQuestionsWithFallback:async()=>[question('A01-001'),question('A01-002'),published],loadAllQuestionOverrides:async()=>rows,loadTagCatalogLight:async()=>[],fetch:async()=>({ok:true,json:async()=>({})}),buildTagEquivalentMap:()=>({}),buildSubtopicsBySubject:()=>({}),resolvedQuestionCache:new Map(),filterDisabledTags:x=>x});
  addFunctions(ctx,'index.html',['loadData','applyOverridesToQuestion','getExplanationMetadata','formatExplanationLabel']);
  await ctx.loadData();
  for(const [index,model] of ['OldModel','NewModel','PublishedModel'].entries()) {

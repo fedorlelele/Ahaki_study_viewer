@@ -1,4 +1,5 @@
 const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');
+const AhakiStudy = require('../web_app/shared/study-tools.js');
 const html=fs.readFileSync('web_app/index.html','utf8');
 function fn(name){const m=new RegExp('^([\\t ]+)(?:async )?function '+name+'\\(','m').exec(html);assert.ok(m,name);const close=/^[\t ]+}/gm;close.lastIndex=m.index+m[0].length;let end;while((end=close.exec(html))){const source=html.slice(m.index,end.index+end[0].length);try{new vm.Script(source);return source;}catch{}}throw Error(name);}
 function add(ctx,names){for(const n of names)vm.runInContext(fn(n),ctx);}
@@ -64,7 +65,7 @@ test('missing retry target falls back to first-result focus',()=>{
 
 test('explicit search resets to page one and refreshes the result set',()=>{
  let rendered,filters=0;
- const ctx=vm.createContext({state:{currentResultPage:3,pendingResultPage:3,lastResultViewKey:'old',resultSearch:{},focusSerialOnRender:'old',focusFirstResultOnRender:true},
+ const ctx=vm.createContext({AhakiStudy,state:{currentResultPage:3,pendingResultPage:3,lastResultViewKey:'old',resultSearch:{},focusSerialOnRender:'old',focusFirstResultOnRender:true},
   getSearchHistoryElements:()=>({input:{value:'new'}}),addSearchHistoryTerm(){},closeSearchHistoryPanel(){},
   filterQuestions(){filters++;return [{serial:'new'}];},renderResults:list=>rendered=list,syncSearchQueryToUrl(){}});
  add(ctx,['resetResultViewState','runKeywordSearch']);ctx.runKeywordSearch();
@@ -84,4 +85,50 @@ test('page URL uses applied search metadata even while inputs have unsubmitted e
  const u=new URL(saved,'https://example.test');
  assert.equal(u.searchParams.get('q'),'original');assert.equal(u.searchParams.get('answered'),'hide_answered');
  assert.equal(u.searchParams.get('page'),'2');assert.equal(u.searchParams.get('sort'),'asc');
+});
+
+test('submitting an ASV URL clears conflicting filters and displays the q serials in order', () => {
+  const { JSDOM } = require('jsdom');
+  const base = 'https://fedorlelele.github.io/Ahaki_study_viewer/web_app/';
+  const expected = ['A01-047', 'A17-040', 'A18-043', 'A23-037', 'A25-032', 'A34-023',
+    'A08-045', 'A11-047', 'A18-040', 'A20-040', 'A26-030', 'A28-031', 'A02-045',
+    'A09-047', 'A14-042', 'A15-040', 'A22-040', 'A07-046', 'A16-039', 'A19-037',
+    'A27-034', 'A12-045', 'A13-046', 'A21-041'];
+  const query = '?q=' + encodeURIComponent(expected.join(',')) + '&rseed=2868542852';
+  const { window } = new JSDOM(html, { url: base + query });
+  const { document } = window;
+  const el = id => document.getElementById(id);
+  const input = el('keyword');
+  const questions = [...expected].reverse().concat('B01-001').map(serial => ({ serial }));
+  let rendered;
+  const ctx = vm.createContext({
+    document, window, URL, AhakiStudy,
+    state: { questions, questionBySerial: Object.fromEntries(questions.map(q => [q.serial, q])) },
+    getSearchHistoryElements: () => ({ input }), addSearchHistoryTerm() {}, closeSearchHistoryPanel() {},
+    renderResults: qs => { rendered = Array.from(qs, q => q.serial); }, syncSearchQueryToUrl() {},
+    isRoleAtLeast: () => false, applyOverridesToQuestion: q => q,
+    buildAdvancedSearchState: () => ({ commandSubjects: [], commandSubtopics: [], commandExamTypes: [], commandSessionRules: [] })
+  });
+  add(ctx, ['normalizeSessionParamValue', 'normalizeRandomSeedParamValue',
+    'normalizePositiveIntParamValue', 'getSearchStateFromUrl', 'runKeywordSearch', 'resetNonKeywordFilters',
+    'resetResultViewState', 'updateSubtopicOptions', 'filterQuestions', 'uniqueQuestionsBySerial']);
+  assert.equal(ctx.getSearchStateFromUrl().sort, 'listed');
+  assert.equal(ctx.getSearchStateFromUrl().answered, 'all');
+  window.history.replaceState(null, '', query + '&sort=random');
+  assert.equal(ctx.getSearchStateFromUrl().sort, 'random');
+  el('examTypeSelect').value = 'B';
+  el('answeredFilter').value = 'only_answered';
+  input.value = base + query;
+  ctx.runKeywordSearch();
+  assert.equal(input.value, expected.join(','));
+  assert.equal(el('sortSession').value, 'listed');
+  assert.equal(el('examTypeSelect').value, '');
+  assert.equal(el('answeredFilter').value, 'all');
+  assert.deepEqual(rendered, expected);
+  input.value = base + '?q=B01-001%2CA99-999%2CB01-001%2CA01-047';
+  ctx.runKeywordSearch();
+  assert.deepEqual(rendered, ['B01-001', 'A01-047']);
+  for (const term of ['循環', base + '?q=循環', base + '?q=A01-047,循環', 'https://example.org/' + query]) {
+    assert.equal(AhakiStudy.readSharedSerialUrl(term), null);
+  }
 });

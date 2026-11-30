@@ -329,8 +329,8 @@
           <option value="new" selected>新しい順</option>
           <option value="old">古い順</option>
         </select>
-        <label for="keywordInput">キーワードで絞り込み（AND検索）</label>
-        <input id="keywordInput" type="text" placeholder="例: 神経 筋" aria-label="キーワード検索" />
+        <label for="keywordInput">キーワード（AND検索）またはASVの共有URL</label>
+        <input id="keywordInput" type="text" placeholder="神経 筋、または問題番号を含む共有URL" />
         <label><input type="checkbox" id="showAnswered" checked /> 回答済みの問題を表示</label>
         <div class="row">
           <button id="startBtn">問題を表示</button>
@@ -422,8 +422,8 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.106.2/dist/umd/supabase.js" integrity="sha256-6MVI+htiTxo+/n5J4b2QjlkOKQoQWjglES7N1nZf0Xw=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
-    <script src="./shared/desktop-downloads.js?v=4"></script>
-    <script src="./shared/study-tools.js"></script>
+    <script src="./shared/desktop-downloads.js?v=5"></script>
+    <script src="./shared/study-tools.js?v=2"></script>
     <script>
       window.mountDesktopDownloads();
       const SUPABASE_URL = window.SUPABASE_URL || "";
@@ -859,14 +859,15 @@
         const subject = subjectSelect.value;
         const examType = examTypeSelect.value;
         const subtopic = subtopicSelect.value;
-        const order = orderSelect.value;
         const showAnswered = showAnsweredToggle.checked;
         const keyword = (keywordInput ? keywordInput.value : "").trim();
+        const serials = AhakiStudy.readSharedSerialUrl(keyword);
+        const order = serials ? "listed" : orderSelect.value;
         const terms = keyword
           .split(/\s+/)
           .map(term => term.trim())
           .filter(Boolean);
-        state.filtered = state.questions.filter(q => {
+        state.filtered = serials ? AhakiStudy.orderQuestions(state.questions, serials).questions : state.questions.filter(q => {
           if (subject && q.subject !== subject) return false;
           if (examType && q.exam_type !== examType) return false;
           if (subtopic && !(q.subtopics || []).includes(subtopic)) return false;
@@ -888,7 +889,7 @@
         });
 	        if (order === "old") {
 	          state.filtered.sort((a, b) => (a.exam_session || 0) - (b.exam_session || 0));
-	        } else {
+	        } else if (order === "new") {
 	          state.filtered.sort((a, b) => (b.exam_session || 0) - (a.exam_session || 0));
 	        }
 	        const analyticsKey = [subject, subtopic, examType, order, keyword, String(state.filtered.length)].join("|");
@@ -1049,6 +1050,9 @@
       function buildFilterHeader() {
         if (state.studySet) {
           return `対象: ${state.studySet.title || "検索結果"} / ${state.filtered.length}問 / 元の並び順`;
+        }
+        if (AhakiStudy.readSharedSerialUrl(keywordInput?.value)) {
+          return `共有URLの問題（${state.filtered.length}問・問題番号の入力順）`;
         }
         const parts = [AhakiQuestions.manifestVersionText(state.questionManifest), state.overrideLoadWarning].filter(Boolean);
         if (keywordInput && keywordInput.value.trim()) {
