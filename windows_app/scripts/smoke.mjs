@@ -55,6 +55,50 @@ async function checkSharedQuestions(page) {
   assert.equal(await page.locator('#serial').innerText(), ids.at(-2));
 }
 
+async function checkSubjectBrowse(page) {
+  const expected = await page.evaluate(async () => (await window.asv.home()).questions.filter(q =>
+    q.subject === '生理学' && q.subtopics?.includes('体温') && q.exam_type === 'あん摩マッサージ指圧師'));
+  const previousQuery = await page.locator('#search').inputValue();
+  const previousSerial = await page.locator('#serial').innerText();
+  const open = async () => {
+    await page.keyboard.press('Control+f');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'browse-open');
+    await page.keyboard.press('Enter');
+    await page.locator('#subject-browser[open]').waitFor();
+  };
+  const pick = async value => {
+    const values = await page.locator('#browse-choices button').evaluateAll(buttons => buttons.map(b => b.value));
+    assert.ok(values.includes(value), 'the catalog offers ' + value);
+    await page.keyboard.press('Home');
+    for (let i = 0; i < values.indexOf(value); i++) await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement.value), value);
+    await page.keyboard.press('Enter');
+  };
+  await open();
+  await pick('生理学');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#search').inputValue(), previousQuery);
+  assert.equal(await page.locator('#serial').innerText(), previousSerial);
+  await open();
+  await pick('生理学');
+  await pick('体温');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'browse-back');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.value), '体温');
+  await page.keyboard.press('Enter');
+  await pick('あん摩マッサージ指圧師');
+  assert.equal(await page.locator('#serial').innerText(), expected[0].serial);
+  assert.equal(await page.locator('#position').innerText(), '1 / ' + expected.length);
+  assert.equal(await page.evaluate(() => document.activeElement.id), expected[0].case_text ? 'case' : 'stem');
+  await page.keyboard.press('Control+]');
+  assert.equal(await page.locator('#serial').innerText(), expected[1].serial);
+  await page.locator('#filters summary').click();
+  await page.locator('#reset-filters').click();
+  await page.locator('#filters summary').click();
+}
+
 async function checkReadingNavigation(session, page) {
   const clinical = await page.evaluate(async () => {
     const {questions} = await window.asv.home();
@@ -169,6 +213,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.dataset.choice),'1');
   await current.session.evaluate(({BrowserWindow}, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),originalSize);
   await checkSharedQuestions(page);
+  await checkSubjectBrowse(page);
   await checkReadingNavigation(current.session, page);
   await page.keyboard.press('Control+f');
   assert.equal(await page.evaluate(() => document.activeElement.id),'search');

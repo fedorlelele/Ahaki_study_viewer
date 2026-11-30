@@ -69,6 +69,7 @@ body.chat-open { --chat-width: clamp(300px, 34vw, 550px); }
 .lookup-top { padding: 18px 14px 0; font-size: max(14px,.72rem); }
 .lookup-top h2 { font-size: max(19px,.92rem); margin-bottom: .65em; }
 #search { width: 100%; }
+#browse-open { display: block; width: 100%; margin-bottom: .6em; color: var(--accent); border-color: var(--accent); }
 #search::placeholder { color: var(--muted); opacity: 1; }
 #filters { margin: .55em 0; }
 summary { cursor: pointer; color: var(--accent); font-weight: 650; }
@@ -122,6 +123,13 @@ dialog::backdrop { background: rgb(9 25 27 / 48%); }
 .dialog-header { display: flex; justify-content: space-between; gap: .6em; align-items: center; padding: .65em .9em; position: sticky; top: 0; z-index: 1; background: var(--paper); border-bottom: 1px solid var(--line); }
 .dialog-header h2 { font-size: 1.15rem; }
 .dialog-header button, .settings-panels { font-size: max(16px,.80rem); }
+#subject-browser[open] { display: flex; flex-direction: column; }
+#subject-browser .dialog-header { flex: none; }
+.browse-body { min-height: 0; overflow: auto; padding: .8em 1em 1em; font-size: max(16px,.84rem); }
+#browse-path { margin: .55em 0; color: var(--muted); overflow-wrap: anywhere; }
+#browse-choices { display: grid; gap: .3em; }
+#browse-choices button { display: flex; justify-content: space-between; align-items: baseline; gap: .7em; text-align: left; }
+.browse-count { flex: none; color: var(--muted); font-size: .85em; font-variant-numeric: tabular-nums; }
 .settings-panels { padding: 0 1.1em 1em; }
 .settings-panels section { padding: .85em 0; }
 .settings-panels section + section { border-top: 1px solid var(--line); }

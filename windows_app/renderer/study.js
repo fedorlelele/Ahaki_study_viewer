@@ -1,5 +1,5 @@
 import {
-  actions, defaultShortcuts, keyChord, shortcutError, validateSnapshot, searchIndex, search, sharedQuestionSerials,
+  actions, defaultShortcuts, keyChord, shortcutError, validateSnapshot, searchIndex, search, sharedQuestionSerials, subjectBrowseChoices,
   validChoice, isCorrect, answerLabel, answerNote, questionText, solutionText
 } from './study-core.mjs';
 import {createAnswerHistory} from './answer-history.mjs';
@@ -283,7 +283,7 @@ function clearFilters() {
   for (const id of ['exam', 'subject', 'subtopic', 'session']) $(id).value = '';
   updateSubtopics();
 }
-function runSearch() {
+function runSearch({fromFirst = false} = {}) {
   clearTimeout(queryTimer);
   const old = selected()?.serial;
   const query = $('search').value;
@@ -294,7 +294,7 @@ function runSearch() {
   const filters = {query, sharedSerials, exam: $('exam').value, subject: $('subject').value,
     subtopic: $('subtopic').value, session: $('session').value};
   results = search(index, filters);
-  const found = old && !openingList ? results.findIndex(q => q.serial === old) : -1;
+  const found = old && !openingList && !fromFirst ? results.findIndex(q => q.serial === old) : -1;
   position = found >= 0 ? found : results.length ? 0 : -1;
   const n = [filters.exam, filters.subject, filters.subtopic, filters.session].filter(Boolean).length;
   $('filter-count').textContent = n ? '（' + n + '）' : '';
@@ -305,6 +305,61 @@ function runSearch() {
   if (old !== selected()?.serial) changedProblem();
   if (!results.length && !$('chat-panel').hidden) closeChat(false);
 }
+
+const browseDialog = $('subject-browser');
+let browsePath = [];
+function renderBrowse(preferred, moveFocus = true) {
+  $('browse-title').textContent = ['教科を選ぶ', '小項目を選ぶ', '試験を選ぶ'][browsePath.length];
+  $('browse-path').textContent = browsePath.map(value => value || 'すべての小項目').join(' → ');
+  $('browse-path').hidden = $('browse-back').hidden = !browsePath.length;
+  const buttons = subjectBrowseChoices(index, browsePath).map(({value, label, count}) => {
+    const button = node('button');
+    button.type = 'button';
+    button.value = value;
+    button.append(node('span', label), node('span', count.toLocaleString('ja-JP') + '問', 'browse-count'));
+    return button;
+  });
+  $('browse-choices').replaceChildren(...buttons);
+  $('browse-empty').hidden = buttons.length > 0;
+  if (moveFocus) {
+    const fallback = browsePath.length ? $('browse-back') : $('browse-close');
+    (buttons.find(button => button.value === preferred) ?? buttons[0] ?? fallback).focus();
+  }
+}
+$('browse-open').onclick = () => {
+  browsePath = [];
+  browseDialog.showModal();
+  renderBrowse();
+};
+$('browse-close').onclick = () => browseDialog.close();
+$('browse-back').onclick = () => renderBrowse(browsePath.pop());
+$('browse-choices').onclick = event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (browsePath.length < 2) {
+    browsePath.push(button.value);
+    renderBrowse();
+    return;
+  }
+  $('search').value = $('session').value = '';
+  $('subject').value = browsePath[0];
+  updateSubtopics();
+  $('subtopic').value = browsePath[1];
+  $('exam').value = button.value;
+  browseDialog.close();
+  runSearch({fromFirst: true});
+  focusReadingStart();
+};
+$('browse-choices').onkeydown = event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const buttons = Array.from($('browse-choices').children);
+  const current = buttons.indexOf(event.target);
+  const destination = {ArrowDown: current + 1, ArrowUp: current - 1, Home: 0, End: buttons.length - 1};
+  if (current >= 0 && Object.hasOwn(destination, event.key)) {
+    event.preventDefault();
+    buttons[Math.min(buttons.length - 1, Math.max(0, destination[event.key]))].focus();
+  }
+};
 function answer(number) {
   const q = selected();
   if (!q || !validChoice(q, number) || validChoice(q, answers[q.serial])) return;
@@ -483,6 +538,10 @@ window.addEventListener('keydown', e => {
   if (!action) return;
   const zoom = action === 'larger' || action === 'smaller';
   if (!zoom && (!prefs.keysEnabled || $('settings').open)) return;
+  if (browseDialog.open && !zoom) {
+    if (action !== 'search') return;
+    browseDialog.close();
+  }
   e.preventDefault();
   if (e.repeat && !zoom) return;
   if (action.startsWith('choice')) answer(Number(action.slice(-1)));
@@ -579,6 +638,8 @@ function installSnapshot(snapshot) {
   for (const [id,options] of Object.entries(values)) updateFilterOptions(id, options);
   updateSubtopics();
   runSearch();
+  $('browse-open').disabled = false;
+  if (browseDialog.open) renderBrowse(focus.value, $('browse-choices').contains(focus));
   if (oldSerial && oldSerial === selected()?.serial) {
     questionEvent('asv:problem');
     if (caret && !focus.closest('[hidden]')) focus.setSelectionRange(...caret);

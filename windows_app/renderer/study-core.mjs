@@ -99,6 +99,29 @@ export function search(index, {query = '', exam = '', subject = '', subtopic = '
     (!groups.length || groups.some(group => group.every(matches => matches(entry))))).map(entry => entry.q);
 }
 
+// A path has one entry per completed step: subject, then subtopic (empty means all).
+export function subjectBrowseChoices(index, path) {
+  const [subject, subtopic] = path;
+  const questions = search(index, {subject, subtopic});
+  const groups = new Map();
+  for (const q of questions) {
+    const values = path.length === 0 ? [q.subject] : path.length === 1 ? new Set(q.subtopics) : [q.exam_type];
+    for (const value of values) {
+      if (value) groups.set(value, (groups.get(value) ?? 0) + 1);
+    }
+  }
+  const examLabels = {'あん摩マッサージ指圧師': 'あん摩（あん摩マッサージ指圧師）',
+    'はり師・きゆう師': '鍼灸（はり師・きゅう師）', 'はり師・きゅう師': '鍼灸（はり師・きゅう師）'};
+  const choices = Array.from(groups, ([value, count]) => ({
+    value, count, label: path.length === 2 ? examLabels[value] ?? value : value
+  }));
+  if (path.length) choices.sort((a, b) => a.value.localeCompare(b.value, 'ja'));
+  if (questions.length && (path.length === 1 || (path.length === 2 && choices.length > 1))) {
+    choices.unshift({value: '', label: path.length === 1 ? 'すべての小項目' : 'すべての試験', count: questions.length});
+  }
+  return choices;
+}
+
 export const actions = {
   search: ['検索欄へ移動', 'Ctrl+F'], results: ['検索結果へ移動', 'Ctrl+J'],
   prev: ['前の問題', 'Ctrl+['], next: ['次の問題', 'Ctrl+]'],

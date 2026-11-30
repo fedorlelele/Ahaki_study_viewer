@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {answerLabel, answerNote, correctChoices, defaultShortcuts, isCorrect, keyChord,
-  search, searchIndex, sharedQuestionSerials, shortcutError, solutionText, validateSnapshot} from '../renderer/study-core.mjs';
+  search, searchIndex, sharedQuestionSerials, shortcutError, solutionText, subjectBrowseChoices, validateSnapshot} from '../renderer/study-core.mjs';
 
 const a = {serial:'A01-001', exam_type:'あん摩', exam_session:1, subject:'医療概論',
   case_text:'症例：朝に来院', stem:'多いのはどれか。', choices:['甲','乙','丙','丁'],
@@ -41,6 +41,21 @@ test('fullwidth, serial shortcuts, exact tags, AND/OR and filters match Mac sear
   assert.deepEqual(ids({subject:'医療概論',session:33}), []);
   assert.deepEqual(ids({subtopic:'現代の医療'}), ['A01-001']);
   assert.deepEqual(ids({subtopic:'現代'}), []);
+});
+
+test('subject browser counts distinct questions and only offers matching exams', () => {
+  const other = {...b, subject:a.subject, subtopics:['体温','体温'], exam_type:'はり師・きゆう師'};
+  const index = searchIndex([a, b, other]);
+  assert.deepEqual(subjectBrowseChoices(index, []).map(item => [item.value,item.count]), [[a.subject,2],[b.subject,1]]);
+  const topics = subjectBrowseChoices(index, [a.subject]);
+  assert.equal(topics[0].value, ''); assert.equal(topics[0].count, 2);
+  assert.equal(topics.find(item => item.value === '体温').count, 1);
+  assert.deepEqual(subjectBrowseChoices(index, [a.subject, '体温']), [
+    {value:other.exam_type, label:'鍼灸（はり師・きゅう師）', count:1}
+  ]);
+  assert.equal(subjectBrowseChoices(index, [a.subject, ''])[0].count, 2);
+  assert.deepEqual(subjectBrowseChoices(index, [b.subject]).map(item => item.value), ['']);
+  assert.deepEqual(subjectBrowseChoices(index, [a.subject, '存在しない小項目']), []);
 });
 
 test('shared ASV links use q order with or without a seed, omit absent IDs and keep the first duplicate', () => {

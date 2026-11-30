@@ -24,6 +24,7 @@
     <section id="lookup" aria-labelledby="lookup-title">
       <div class="lookup-top">
         <h2 id="lookup-title">問題を探す</h2>
+        <button type="button" id="browse-open" aria-haspopup="dialog" disabled>教科から探す</button>
         <label class="visually-hidden" for="search">キーワード・問題番号・タグ・ASV共有URLで検索</label>
         <input id="search" type="search" placeholder="キーワード・問題番号・共有URL" autocomplete="off">
         <details id="filters">
@@ -73,6 +74,19 @@
   </div>
   <div id="notice" role="status" class="visually-hidden"></div>
   <div id="error" role="alert" hidden></div>
+
+  <dialog id="subject-browser" aria-labelledby="browse-title" aria-describedby="browse-path">
+    <div class="dialog-header">
+      <h2 id="browse-title">教科を選ぶ</h2>
+      <button type="button" id="browse-close">閉じる</button>
+    </div>
+    <div class="browse-body">
+      <button type="button" id="browse-back" hidden>戻る</button>
+      <p id="browse-path" hidden></p>
+      <div id="browse-choices" role="group" aria-labelledby="browse-title"></div>
+      <p id="browse-empty" role="status" hidden>該当する問題はありません。</p>
+    </div>
+  </dialog>
 
   <dialog id="settings" aria-labelledby="settings-title">
     <div class="dialog-header"><h2 id="settings-title">設定</h2><button id="settings-close" autofocus>閉じる</button></div>
