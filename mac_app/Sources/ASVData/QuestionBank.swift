@@ -11,6 +11,9 @@ public struct QuestionBank: Sendable {
     let baseETag: String?
 
     private let index: [SearchEntry]
+    private let offsetsBySerial: [String: Int]
+    private let allSubtopics: [String]
+    private let subtopicsBySubject: [String: [String]]
 
     /// A distributed .app contains a snapshot of the same data published by ASV.
     public static func load() throws -> Self {
@@ -57,21 +60,65 @@ public struct QuestionBank: Sendable {
         examTypes = Set(questions.map(\.examType)).sorted()
         sessions = Set(questions.map(\.examSession)).sorted(by: >)
         index = questions.map(SearchEntry.init)
+        offsetsBySerial = Dictionary(index.enumerated().map { ($0.element.serial, $0.offset) },
+                                     uniquingKeysWith: { first, _ in first })
+        var topics: [String: Set<String>] = [:]
+        for question in questions {
+            topics[question.subject, default: []].formUnion(question.subtopics.filter { !$0.isEmpty })
+        }
+        allSubtopics = Set(topics.values.joined()).sorted()
+        subtopicsBySubject = topics.mapValues { $0.sorted() }
+    }
+
+    public func subtopics(for subject: String?) -> [String] {
+        guard let subject else { return allSubtopics }
+        return subtopicsBySubject[subject] ?? []
+    }
+
+    /// Returns nil for ordinary search text, or an empty list for an unsupported URL.
+    public static func sharedSerials(in query: String) -> [String]? {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = text.prefix(8).lowercased()
+        guard prefix.hasPrefix("https://") || prefix.hasPrefix("http://") else { return nil }
+        let address = text.replacingOccurrences(of: "\\&", with: "&")
+        guard var url = URLComponents(string: address),
+              url.host?.lowercased() == "fedorlelele.github.io",
+              ["/Ahaki_study_viewer/web_app", "/Ahaki_study_viewer/web_app/", "/Ahaki_study_viewer/web_app/index.html"].contains(url.path),
+              let query = url.percentEncodedQuery else { return [] }
+        // Web searchParams decodes '+' as a space, including around comma-separated IDs.
+        url.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%20")
+        guard let value = url.queryItems?.first(where: { $0.name == "q" })?.value else { return [] }
+        var seen = Set<String>()
+        var serials: [String] = []
+        for item in normalized(value).split(whereSeparator: { $0 == "," || $0 == "、" }) {
+            let token = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard case .serial(let serial) = SearchTerm(token) else { return [] }
+            if seen.insert(serial).inserted { serials.append(serial) }
+        }
+        return serials
     }
 
     /// Space-separated terms use AND. A comma separates alternative groups.
     /// A leading # matches an entire tag and a serial may be entered as A01001.
     public func search(_ query: String, subject: String? = nil, examType: String? = nil,
-                       session: Int? = nil) -> [ExamQuestion] {
+                       session: Int? = nil, subtopic: String? = nil) -> [ExamQuestion] {
+        func includes(_ question: ExamQuestion) -> Bool {
+            if let subject, question.subject != subject { return false }
+            if let subtopic, !question.subtopics.contains(subtopic) { return false }
+            if let examType, question.examType != examType { return false }
+            if let session, question.examSession != session { return false }
+            return true
+        }
+        if let serials = Self.sharedSerials(in: query) {
+            return serials.compactMap { offsetsBySerial[$0].map { questions[$0] } }.filter(includes)
+        }
         let groups = normalized(query).split { $0 == "," || $0 == "、" }
             .map { $0.split(whereSeparator: \.isWhitespace).map { SearchTerm(String($0)) } }
             .filter { !$0.isEmpty }
-        if groups.isEmpty && subject == nil && examType == nil && session == nil { return questions }
+        if groups.isEmpty && subject == nil && subtopic == nil && examType == nil && session == nil { return questions }
         return questions.indices.compactMap { offset in
             let question = questions[offset]
-            if let subject, question.subject != subject { return nil }
-            if let examType, question.examType != examType { return nil }
-            if let session, question.examSession != session { return nil }
+            guard includes(question) else { return nil }
             if groups.isEmpty { return question }
             let entry = index[offset]
             return groups.contains { $0.allSatisfy { entry.matches($0) } } ? question : nil

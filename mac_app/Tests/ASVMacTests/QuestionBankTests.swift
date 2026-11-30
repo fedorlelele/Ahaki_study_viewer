@@ -11,15 +11,16 @@ final class QuestionBankTests: XCTestCase {
          "tags": ["呼吸"], "subtopics": ["循環"]]
     }
 
-    private func load(_ rows: [[String: Any]], total: Int? = nil) throws -> QuestionBank {
+    private func snapshot(_ rows: [[String: Any]], total: Int? = nil) throws -> Data {
         let payload: [String: Any] = [
             "manifest": ["total": total ?? rows.count, "generated_at": "2026-01-01"],
             "questions": rows,
         ]
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try JSONSerialization.data(withJSONObject: payload).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        return try QuestionBank.load(from: url)
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    private func load(_ rows: [[String: Any]], total: Int? = nil) throws -> QuestionBank {
+        try QuestionBank.load(data: snapshot(rows, total: total))
     }
 
     func testNormalBookletAndMultipleAcceptedAnswers() throws {
@@ -70,5 +71,78 @@ final class QuestionBankTests: XCTestCase {
     func testIncompleteAndDuplicateSnapshotsAreRejected() {
         XCTAssertThrowsError(try load([row()], total: 2))
         XCTAssertThrowsError(try load([row(), row()]))
+    }
+
+    func testSubtopicsAndSharedURLsUseTheLocalBank() throws {
+        var first = row()
+        first["subtopics"] = ["体温", "循環", "循環"]
+        var second = row("B02-003")
+        second["subject"] = "解剖学"
+        second["subtopics"] = ["循環器系"]
+        var third = row("A09-001")
+        third["subject"] = "その他"
+        third.removeValue(forKey: "subtopics")
+        let bank = try load([first, second, third])
+        XCTAssertEqual(Set(bank.subtopics(for: nil)), ["体温", "循環", "循環器系"])
+        XCTAssertEqual(bank.subtopics(for: "生理学"), ["体温", "循環"])
+        XCTAssertEqual(bank.subtopics(for: "その他"), [])
+        XCTAssertEqual(bank.search("", subtopic: "循環").map(\.id), ["A01-001"])
+        XCTAssertTrue(bank.search("該当", subject: "解剖学", subtopic: "循環").isEmpty)
+        XCTAssertEqual(bank.search("b2-3,A01-001").map(\.id), ["A01-001", "B02-003"])
+
+        let url = "https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q="
+        let shared = url + "b2-3%2C+A99-999%2C+B02-003%2C+A01-001\\&rseed=1"
+        XCTAssertEqual(bank.search(shared).map(\.id), ["B02-003", "A01-001"])
+        XCTAssertEqual(bank.search(shared, subtopic: "循環").map(\.id), ["A01-001"])
+        XCTAssertTrue(bank.search(url + "A99-999").isEmpty)
+        XCTAssertTrue(bank.search(url + "呼吸,A01-001").isEmpty)
+        XCTAssertTrue(bank.search("https://example.org/?q=B02-003,A01-001").isEmpty)
+    }
+
+    @MainActor func testPastingTheSharedExamOpensFirstQuestionAndNavigatesInExactOrder() async throws {
+        let ids = ["A01-047", "A17-040", "A18-043", "A23-037", "A25-032", "A34-023", "A08-045", "A11-047",
+                   "A18-040", "A20-040", "A26-030", "A28-031", "A02-045", "A09-047", "A14-042", "A15-040",
+                   "A22-040", "A07-046", "A16-039", "A19-037", "A27-034", "A12-045", "A13-046", "A21-041"]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var extra = row("B02-003")
+        extra["subject"] = "解剖学"
+        extra["subtopics"] = ["骨"]
+        try snapshot(ids.reversed().map { row($0) } + [extra]).write(to: directory.appendingPathComponent("questions.json"))
+        let model = StudySession(directory: directory)
+        await model.load()
+        model.subtopic = "骨"
+        model.subject = "解剖学"
+        XCTAssertEqual(model.subtopic, "骨")
+        model.subject = "生理学"
+        XCTAssertNil(model.subtopic)
+        model.subtopic = "循環"
+        model.examType = "あん摩マッサージ指圧師"
+        model.session = 1
+        model.selectedID = ids[12]
+        model.query = "該当"
+        await model.search()
+        XCTAssertEqual(model.selectedID, ids[12])
+        XCTAssertEqual(model.subtopic, "循環")
+        model.query = "https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q="
+            + ids.joined(separator: "%2C") + "&rseed=2868542852"
+        await model.search()
+        XCTAssertEqual(model.results.map(\.id), ids)
+        XCTAssertNil(model.subject)
+        XCTAssertNil(model.subtopic)
+        XCTAssertNil(model.examType)
+        XCTAssertNil(model.session)
+        XCTAssertEqual(model.current?.id, ids.first)
+        XCTAssertFalse(model.canMove(-1))
+        for id in ids.dropFirst() {
+            model.move(1)
+            XCTAssertEqual(model.current?.id, id)
+        }
+        XCTAssertFalse(model.canMove(1))
+        await model.search()
+        XCTAssertEqual(model.current?.id, ids.last)
+        model.move(-1)
+        XCTAssertEqual(model.current?.id, "A13-046")
     }
 }

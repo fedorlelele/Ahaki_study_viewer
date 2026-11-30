@@ -110,16 +110,33 @@ extension ExamQuestion {
 }
 
 @MainActor final class StudySession: ObservableObject {
-    @Published private(set) var bank: QuestionBank?
+    @Published private(set) var bank: QuestionBank? {
+        didSet {
+            if let subject, bank?.subjects.contains(subject) != true { self.subject = nil }
+            validateSubtopic()
+        }
+    }
     @Published private(set) var results: [ExamQuestion] = []
     @Published var selectedID: String?
     @Published var error: String?
-    @Published var query = ""
-    @Published var subject: String?
+    @Published var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            sharedSerials = QuestionBank.sharedSerials(in: query)
+            startAtFirstSharedQuestion = sharedSerials?.isEmpty == false
+            if startAtFirstSharedQuestion { clearCategoryFilters() }
+        }
+    }
+    @Published var subject: String? {
+        didSet { validateSubtopic() }
+    }
+    @Published var subtopic: String?
     @Published var examType: String?
     @Published var session: Int?
     @Published private(set) var responses: [String: Int]
     private var positions: [String: Int] = [:]
+    private var sharedSerials: [String]?
+    private var startAtFirstSharedQuestion = false
     private let catalog: QuestionSync
     private let journalFile: URL
     private var journal: AnswerJournal?
@@ -216,18 +233,41 @@ extension ExamQuestion {
         }
     }
 
+    var availableSubtopics: [String] { bank?.subtopics(for: subject) ?? [] }
+
+    private func validateSubtopic() {
+        if let subtopic, !availableSubtopics.contains(subtopic) { self.subtopic = nil }
+    }
+
+    func clearCategoryFilters() {
+        subject = nil
+        subtopic = nil
+        examType = nil
+        session = nil
+    }
+
+    var resultStatus: String {
+        let count = "検索結果 \(results.count.formatted())問"
+        guard let sharedSerials else { return count }
+        if sharedSerials.isEmpty { return "問題番号を指定したASVの共有URLを入力してください。" }
+        if results.count < sharedSerials.count { return "\(count)（共有URLの\(sharedSerials.count)問中）" }
+        return count
+    }
+
     func search() async {
         guard let bank else { return }
         let generation = generation
         let (query, subject, examType, session) = (self.query, self.subject, self.examType, self.session)
+        let subtopic = self.subtopic
         let found = await Task.detached(priority: .userInitiated) {
-            bank.search(query, subject: subject, examType: examType, session: session)
+            bank.search(query, subject: subject, examType: examType, session: session, subtopic: subtopic)
         }.value
         guard !Task.isCancelled, generation == self.generation, query == self.query, subject == self.subject,
-              examType == self.examType, session == self.session else { return }
+              subtopic == self.subtopic, examType == self.examType, session == self.session else { return }
         positions = Dictionary(uniqueKeysWithValues: found.enumerated().map { ($0.element.id, $0.offset) })
         results = found
-        if selectedID.flatMap({ positions[$0] }) == nil { selectedID = found.first?.id }
+        if startAtFirstSharedQuestion || selectedID.flatMap({ positions[$0] }) == nil { selectedID = found.first?.id }
+        startAtFirstSharedQuestion = false
     }
     var index: Int? { selectedID.flatMap { positions[$0] } }
     var current: ExamQuestion? { index.map { results[$0] } }
