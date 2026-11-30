@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {JSDOM} from 'jsdom';
 import {answerLabel, answerNote, correctChoices, defaultShortcuts, isCorrect, keyChord,
-  search, searchIndex, shortcutError, solutionText, validateSnapshot} from '../renderer/study-core.mjs';
+  search, searchIndex, sharedQuestionSerials, shortcutError, solutionText, validateSnapshot} from '../renderer/study-core.mjs';
 
 const a = {serial:'A01-001', exam_type:'あん摩', exam_session:1, subject:'医療概論',
   case_text:'症例：朝に来院', stem:'多いのはどれか。', choices:['甲','乙','丙','丁'],
@@ -12,6 +12,7 @@ const a = {serial:'A01-001', exam_type:'あん摩', exam_session:1, subject:'医
 const b = {serial:'B33-141', exam_type:'はり師', exam_session:33, subject:'総合問題',
   stem:'関節リウマチ', choices:['朝','昼'], answer_indices:[], answer_none:true, tags:['呼吸器']};
 const dataset = {manifest:{generated_at:'2026-10-16',total:2},questions:[a,b]};
+const sharedURL = 'https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q=B33-141%2CB99-999%2CA01-001%2CB33-141&rseed=2868542852';
 
 test('normal booklet, multiple answers, all-credit and invalid records', () => {
   assert.equal(validateSnapshot(dataset).length, 2);
@@ -38,6 +39,22 @@ test('fullwidth, serial shortcuts, exact tags, AND/OR and filters match Mac sear
   assert.deepEqual(ids({query:'現代、リウマチ'}), ['A01-001','B33-141']);
   assert.deepEqual(ids({exam:'はり師',subject:'総合問題',session:'33'}), ['B33-141']);
   assert.deepEqual(ids({subject:'医療概論',session:33}), []);
+  assert.deepEqual(ids({subtopic:'現代の医療'}), ['A01-001']);
+  assert.deepEqual(ids({subtopic:'現代'}), []);
+});
+
+test('shared ASV links use q order with or without a seed, omit absent IDs and keep the first duplicate', () => {
+  const index = searchIndex([a,b]);
+  const ids = (query, filters) => search(index,{query, ...filters}).map(q => q.serial);
+  assert.deepEqual(ids(sharedURL), [b.serial, a.serial]);
+  assert.deepEqual(ids(sharedURL.split('&')[0]), [b.serial, a.serial]);
+  assert.deepEqual(ids(sharedURL.replace('&','\\&')), [b.serial, a.serial]);
+  assert.deepEqual(ids(sharedURL,{subtopic:'現代の医療'}), [a.serial]);
+  assert.deepEqual(ids('B33-141,A01-001'), [a.serial,b.serial]);
+  for (const url of [sharedURL.replace('fedorlelele.github.io','example.org'),
+    sharedURL.replace('web_app/', 'other/'), sharedURL.replace('B33-141','keyword')]) {
+    assert.equal(sharedQuestionSerials(url), null);
+  }
 });
 
 test('JIS and US plus shortcuts share a chord, editing and IME commands are protected', () => {
@@ -103,6 +120,20 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   assert.equal($('serial').textContent,b.serial); assert.equal(d.activeElement.id,'stem');
   assert.deepEqual(revealed,[['stem','start'],['case','start'],['stem','start']]);
   change('subject','医療概論'); assert.equal($('serial').textContent,'A01-001');
+  change('subtopic','現代の医療'); assert.equal($('filter-count').textContent,'（2）');
+  change('subject','総合問題'); assert.equal($('subtopic').value,''); assert.equal($('subtopic').options.length,1);
+  change('subject',''); change('subtopic','現代の医療'); assert.equal($('serial').textContent,a.serial);
+  change('subject','医療概論'); assert.equal($('subtopic').value,'現代の医療');
+  change('session','1'); change('exam','あん摩');
+  $('search').value = sharedURL;
+  $('search').dispatchEvent(new w.Event('input'));
+  await new Promise(resolve => setTimeout(resolve,150));
+  assert.equal($('serial').textContent,b.serial);
+  assert.equal($('filter-count').textContent,''); assert.equal($('results').children.length,2);
+  change('subtopic','現代の医療');
+  assert.equal($('serial').textContent,a.serial); assert.equal($('results').children.length,1);
+  $('reset-filters').click();
+  change('subject','医療概論');
   $('search').value = '#呼吸器'; $('session').dispatchEvent(new w.Event('change'));
   assert.ok($('problem').hidden); assert.equal($('result-count').textContent,'0 件の問題');
   $('reset-filters').click(); assert.equal($('results').children.length,2);
@@ -121,13 +152,16 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   $('settings-close').click(); key(w,'k',{ctrlKey:true,altKey:true}); assert.equal(d.activeElement.id,'search');
   assert.equal(JSON.parse(w.localStorage.getItem('asv.windows.preferences.v1')).shortcuts.search,'Ctrl+Alt+K');
   change('subject','医療概論');
+  change('subtopic','現代の医療');
   $('stem').focus();
   $('stem').setSelectionRange(2,3);
-  remoteSnapshot = {...dataset,questions:[{...a,stem:'新しい問題文。'},b]};
+  remoteSnapshot = {...dataset,questions:[{...a,stem:'新しい問題文。', subtopics:['医学と社会']},b]};
   w.dispatchEvent(new w.Event('online'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal($('serial').textContent,a.serial);
   assert.equal($('subject').value,'医療概論');
+  assert.equal($('subtopic').value,'');
+  assert.deepEqual([...$('subtopic').options].map(option => option.value), ['', '医学と社会']);
   assert.equal(d.activeElement.id,'stem');
   assert.deepEqual([$('stem').selectionStart,$('stem').selectionEnd],[2,3]);
   assert.equal($('stem').value,'新しい問題文。');

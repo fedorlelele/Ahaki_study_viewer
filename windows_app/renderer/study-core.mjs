@@ -62,21 +62,40 @@ export function searchIndex(rows) {
   }));
 }
 
-function searchTerm(word) {
-  if (word.startsWith('#')) return entry => entry.tags.includes(word.slice(1));
+function normalizedSerial(word) {
   const serial = /^([ab])(\d{1,2})-(\d{1,3})$/.exec(word) ?? /^([ab])(\d{1,2})(\d{3})$/.exec(word);
-  if (serial) {
-    const id = serial[1] + serial[2].padStart(2, '0') + '-' + serial[3].padStart(3, '0');
-    return entry => entry.serial === id;
-  }
-  return entry => entry.text.includes(word);
+  return serial ? serial[1] + serial[2].padStart(2, '0') + '-' + serial[3].padStart(3, '0') : null;
 }
 
-export function search(index, {query = '', exam = '', subject = '', session = ''} = {}) {
-  const groups = normalize(query).split(/[,、]/).map(group => group.trim()).filter(Boolean)
+function searchTerm(word) {
+  if (word.startsWith('#')) return entry => entry.tags.includes(word.slice(1));
+  const serial = normalizedSerial(word);
+  return serial ? entry => entry.serial === serial : entry => entry.text.includes(word);
+}
+
+export function sharedQuestionSerials(query) {
+  const text = query.trim();
+  if (!/^https?:\/\//i.test(text)) return null;
+  let url;
+  try { url = new URL(text.replaceAll('\\&', '&')); } catch { return null; }
+  if (url.hostname !== 'fedorlelele.github.io' ||
+      !/^\/Ahaki_study_viewer\/web_app(?:\/(?:index\.html)?)?$/.test(url.pathname)) return null;
+  const ids = normalize(url.searchParams.get('q')).split(/[,、]/).map(word => normalizedSerial(word.trim()));
+  return ids.every(Boolean) ? [...new Set(ids)] : null;
+}
+
+export function search(index, {query = '', exam = '', subject = '', subtopic = '', session = '',
+  sharedSerials = sharedQuestionSerials(query)} = {}) {
+  let candidates = index;
+  if (sharedSerials) {
+    const bySerial = new Map(index.map(entry => [entry.serial, entry]));
+    candidates = sharedSerials.map(id => bySerial.get(id)).filter(Boolean);
+  }
+  const groups = sharedSerials ? [] : normalize(query).split(/[,、]/).map(group => group.trim()).filter(Boolean)
     .map(group => group.split(/\s+/).map(searchTerm));
-  return index.filter(entry => (!exam || entry.q.exam_type === exam) &&
-    (!subject || entry.q.subject === subject) && (!session || String(entry.q.exam_session) === String(session)) &&
+  return candidates.filter(entry => (!exam || entry.q.exam_type === exam) &&
+    (!subject || entry.q.subject === subject) && (!subtopic || entry.q.subtopics?.includes(subtopic)) &&
+    (!session || String(entry.q.exam_session) === String(session)) &&
     (!groups.length || groups.some(group => group.every(matches => matches(entry))))).map(entry => entry.q);
 }
 

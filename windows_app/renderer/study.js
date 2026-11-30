@@ -1,5 +1,5 @@
 import {
-  actions, defaultShortcuts, keyChord, shortcutError, validateSnapshot, searchIndex, search,
+  actions, defaultShortcuts, keyChord, shortcutError, validateSnapshot, searchIndex, search, sharedQuestionSerials,
   validChoice, isCorrect, answerLabel, answerNote, questionText, solutionText
 } from './study-core.mjs';
 import {createAnswerHistory} from './answer-history.mjs';
@@ -23,6 +23,7 @@ let assignment = null;
 let hasSpoken = false;
 let index = [], results = [], position = -1;
 let queryTimer;
+let activeSharedQuery = null;
 let currentSearchPage = -1;
 let resultsHiddenForChat = false;
 
@@ -263,14 +264,39 @@ function selectPosition(next, focusResult = false) {
     if (!focusResult) focusReadingStart(true);
   }
 }
+function updateFilterOptions(id, options) {
+  const select = $(id), previous = select.value;
+  select.options.length = 1;
+  for (const value of options) select.add(new Option(id === 'session' ? '第' + value + '回' : value, String(value)));
+  select.value = [...select.options].some(o => o.value === previous) ? previous : '';
+}
+function updateSubtopics() {
+  const subject = $('subject').value;
+  const topics = new Set();
+  for (const {q} of index) {
+    if (subject && q.subject !== subject) continue;
+    for (const topic of q.subtopics ?? []) if (topic) topics.add(topic);
+  }
+  updateFilterOptions('subtopic', [...topics].sort((a,b) => a.localeCompare(b,'ja')));
+}
+function clearFilters() {
+  for (const id of ['exam', 'subject', 'subtopic', 'session']) $(id).value = '';
+  updateSubtopics();
+}
 function runSearch() {
   clearTimeout(queryTimer);
   const old = selected()?.serial;
-  const filters = {query: $('search').value, exam: $('exam').value, subject: $('subject').value, session: $('session').value};
+  const query = $('search').value;
+  const sharedSerials = sharedQuestionSerials(query);
+  const openingList = sharedSerials !== null && query !== activeSharedQuery;
+  activeSharedQuery = sharedSerials ? query : null;
+  if (openingList) clearFilters();
+  const filters = {query, sharedSerials, exam: $('exam').value, subject: $('subject').value,
+    subtopic: $('subtopic').value, session: $('session').value};
   results = search(index, filters);
-  const found = old ? results.findIndex(q => q.serial === old) : -1;
+  const found = old && !openingList ? results.findIndex(q => q.serial === old) : -1;
   position = found >= 0 ? found : results.length ? 0 : -1;
-  const n = [filters.exam, filters.subject, filters.session].filter(Boolean).length;
+  const n = [filters.exam, filters.subject, filters.subtopic, filters.session].filter(Boolean).length;
   $('filter-count').textContent = n ? '（' + n + '）' : '';
   $('result-count').textContent = results.length.toLocaleString('ja-JP') + ' 件の問題';
   renderPage(true);
@@ -347,9 +373,11 @@ $('search').addEventListener('input', e => {
   if (!e.isComposing) queryTimer = setTimeout(runSearch, 100);
 });
 $('search').addEventListener('compositionend', () => { clearTimeout(queryTimer); queryTimer = setTimeout(runSearch, 100); });
-for (const id of ['exam', 'subject', 'session']) $(id).onchange = runSearch;
+for (const id of ['exam', 'subtopic', 'session']) $(id).onchange = runSearch;
+$('subject').onchange = () => { updateSubtopics(); runSearch(); };
 $('reset-filters').onclick = () => {
-  for (const id of ['search', 'exam', 'subject', 'session']) $(id).value = '';
+  $('search').value = '';
+  clearFilters();
   runSearch();
   $('search').focus();
 };
@@ -548,12 +576,8 @@ function installSnapshot(snapshot) {
     subject:[...new Set(rows.map(q => q.subject))],
     session:[...new Set(rows.map(q => q.exam_session))].sort((a,b) => b-a)
   };
-  for (const [id,options] of Object.entries(values)) {
-    const select = $(id), previous = select.value;
-    select.options.length = 1;
-    for (const value of options) select.add(new Option(id === 'session' ? '第' + value + '回' : value, String(value)));
-    select.value = [...select.options].some(o => o.value === previous) ? previous : '';
-  }
+  for (const [id,options] of Object.entries(values)) updateFilterOptions(id, options);
+  updateSubtopics();
   runSearch();
   if (oldSerial && oldSerial === selected()?.serial) {
     questionEvent('asv:problem');

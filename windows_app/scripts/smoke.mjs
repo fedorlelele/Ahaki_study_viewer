@@ -26,6 +26,35 @@ async function launch() {
     await session.close(); throw e;
   }
 }
+async function checkSharedQuestions(page) {
+  const ids = [
+    'A01-047','A17-040','A18-043','A23-037','A25-032','A34-023','A08-045','A11-047',
+    'A18-040','A20-040','A26-030','A28-031','A02-045','A09-047','A14-042','A15-040',
+    'A22-040','A07-046','A16-039','A19-037','A27-034','A12-045','A13-046','A21-041'
+  ];
+  await page.locator('#filters summary').click();
+  await page.getByRole('combobox', {name:'科目', exact:true}).selectOption('医療概論');
+  await page.getByRole('combobox', {name:'小項目', exact:true}).selectOption('現代の医療と社会');
+  assert.equal(await page.locator('#filter-count').innerText(), '（2）');
+  await page.locator('#filters summary').click();
+  await page.keyboard.press('Control+f');
+  const url = 'https://fedorlelele.github.io/Ahaki_study_viewer/web_app/?q=' +
+    encodeURIComponent(ids.join(',')) + '&rseed=2868542852';
+  await page.locator('#search').fill(url);
+  await page.waitForFunction(() => document.querySelector('#result-count').textContent === '24 件の問題');
+  assert.deepEqual(await page.locator('#results strong').allTextContents(), ids);
+  assert.equal(await page.locator('#filter-count').innerText(), '');
+  assert.equal(await page.locator('#serial').innerText(), ids[0]);
+  await page.keyboard.press('Control+j');
+  for (const serial of ids.slice(1)) {
+    await page.keyboard.press('Control+]');
+    assert.equal(await page.locator('#serial').innerText(), serial);
+  }
+  assert.ok(await page.locator('#next').isDisabled());
+  await page.locator('#prev').click();
+  assert.equal(await page.locator('#serial').innerText(), ids.at(-2));
+}
+
 async function checkReadingNavigation(session, page) {
   const clinical = await page.evaluate(async () => {
     const {questions} = await window.asv.home();
@@ -139,6 +168,7 @@ try {
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.choice),'1');
   await current.session.evaluate(({BrowserWindow}, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),originalSize);
+  await checkSharedQuestions(page);
   await checkReadingNavigation(current.session, page);
   await page.keyboard.press('Control+f');
   assert.equal(await page.evaluate(() => document.activeElement.id),'search');

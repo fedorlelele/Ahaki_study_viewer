@@ -24,12 +24,13 @@
     <section id="lookup" aria-labelledby="lookup-title">
       <div class="lookup-top">
         <h2 id="lookup-title">問題を探す</h2>
-        <label class="visually-hidden" for="search">キーワード・問題番号・タグで検索</label>
-        <input id="search" type="search" placeholder="キーワード・問題番号" autocomplete="off">
+        <label class="visually-hidden" for="search">キーワード・問題番号・タグ・ASV共有URLで検索</label>
+        <input id="search" type="search" placeholder="キーワード・問題番号・共有URL" autocomplete="off">
         <details id="filters">
           <summary>絞り込み<span id="filter-count"></span></summary>
           <label>試験<select id="exam"><option value="">すべての試験</option></select></label>
           <label>科目<select id="subject"><option value="">すべての科目</option></select></label>
+          <label>小項目<select id="subtopic"><option value="">すべての小項目</option></select></label>
           <label>回数<select id="session"><option value="">すべての回</option></select></label>
           <button type="button" id="reset-filters">検索条件を解除</button>
         </details>
