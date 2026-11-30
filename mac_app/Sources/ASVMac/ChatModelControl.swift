@@ -64,6 +64,7 @@ struct ChatModelControl: View {
                     Text("回答モデル　\(model.displayName)")
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .disclosureGroupStyle(FullWidthDisclosureStyle())
                 if model.supportedEfforts.isEmpty {
                     Text("このモデルではエフォートを選択できません。").foregroundStyle(.secondary)
                 } else {
