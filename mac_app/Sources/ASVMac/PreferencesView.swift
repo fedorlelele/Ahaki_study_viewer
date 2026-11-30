@@ -38,13 +38,20 @@ struct PreferencesView: View {
                 Toggle("学習のショートカットを使う", isOn: $settings.shortcutsEnabled)
                 Section {
                     ForEach(StudyAction.allCases) { action in
-                        HStack {
-                            Text(action.title)
-                            Spacer()
-                            Button(settings.chord(action).label) { editing = action }
-                                .accessibilityLabel("\(action.title)の割り当てを変更")
-                                .accessibilityValue(settings.chord(action).spoken)
+                        Button { editing = action } label: {
+                            HStack {
+                                Text(action.title).multilineTextAlignment(.leading)
+                                Spacer()
+                                Text(settings.chord(action).label)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(StudyRowButtonStyle())
+                        .accessibilityLabel("\(action.title)の割り当てを変更")
+                        .accessibilityValue(settings.chord(action).spoken)
                     }
                 }
                 Button("標準の割り当てに戻す") { settings.resetShortcuts(); announce("標準の割り当てに戻しました。") }

@@ -152,6 +152,8 @@ struct StudyWindow: View {
                     if !model.query.isEmpty {
                         Button { model.query = ""; focus = .search } label: {
                             Label("検索語を消去", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                                .frame(minWidth: 28, minHeight: 28)
+                                .contentShape(Rectangle())
                         }.buttonStyle(.borderless)
                     }
                 }
@@ -185,6 +187,7 @@ struct StudyWindow: View {
                 } label: {
                     Text(hasFilters ? "絞り込み（適用中）" : "絞り込み").font(settings.font(-5))
                 }
+                .disclosureGroupStyle(FullWidthDisclosureStyle())
                 Text(model.resultStatus)
                     .font(settings.font(-5, bold: true)).foregroundStyle(.secondary)
             }.padding(16)

@@ -32,7 +32,7 @@ struct QuestionReader: View {
                     let number = index + 1
                     if choice == nil {
                         Button { respond(number) } label: { choiceRow(number, text) }
-                            .buttonStyle(ChoiceButtonStyle())
+                            .buttonStyle(StudyRowButtonStyle())
                             .accessibilityLabel("選択肢\(number)。\(text)")
                             .focused($keyboardFocus, equals: .choice(number))
                             .accessibilityFocused($accessibilityFocus, equals: .choice(number))
@@ -99,16 +99,5 @@ struct QuestionReader: View {
         }.multilineTextAlignment(.leading)
          .padding(.horizontal, 15).padding(.vertical, 10)
          .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-    }
-}
-
-private struct ChoiceButtonStyle: ButtonStyle {
-    @Environment(\.isFocused) private var focused
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? Color.accentColor : .secondary.opacity(0.6),
-                                                                  lineWidth: focused ? 3 : 1))
     }
 }
