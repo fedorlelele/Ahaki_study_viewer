@@ -1,0 +1,264 @@
+import {randomUUID, createHash} from 'node:crypto'
+import {join} from 'node:path'
+import {createChatService} from './chat.mjs'
+import {createSchoolAPI, schoolStore} from './school-api.mjs'
+
+const choose = new Set(['auto', 'review', 'off'])
+const blank = {accounts:[], activeAccountId:null, signedIn:false, canAsk:false, busy:false,
+  models:[], modelId:null, effort:null, status:'', loadingModels:false, modelError:'', answeringProblemId:null}
+const required = value => {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('質問の内容を確認してください。')
+  return value.trim()
+}
+
+export function createDesktopChat(options) {
+  const {emit = () => {}, userData, safeStorage} = options
+  const school = options.school ?? createSchoolAPI({store:schoolStore(userData, safeStorage)})
+  const makePersonal = options.makePersonal ?? createChatService
+  let personal, personalState = blank, profile = null, route = school.saved?.route || 'school'
+  let operation = null, authBusy = false, syncing = null, closed = false, status = school.loadError || ''
+  let generation = 0, settingVersion = 0, modelChoice = null, effortChoice, outgoingContext
+  const histories = new Map(), annotations = new Map(), contexts = new Map()
+
+  function scope() { return school.saved?.userId || '' }
+  function identity() { return schoolRoute() ? 'school:' + scope() : personalState.activeAccountId }
+  function schoolRoute() { return Boolean(scope() && route === 'school' && profile?.eligible !== false) }
+  function state() {
+    const models = (profile?.models || []).map(m => ({id:m.id, name:m.id, efforts:(m.efforts || []).filter(e => e !== 'auto')}))
+    const selected = models.find(m => m.id === modelChoice) || models.find(m => m.id === profile?.default_model) || models[0]
+    const effort = effortChoice === undefined ? profile?.default_effort : effortChoice
+    const base = schoolRoute() ? {...blank, models, modelId:selected?.id || null, effort:selected?.efforts.includes(effort) ? effort : null,
+      activeAccountId:identity(), signedIn:profile?.eligible === true, canAsk:profile?.eligible === true, busy:!!operation, answeringProblemId:operation?.problemId || null} : personalState
+    return {...base, busy:!!base.busy || authBusy, provider:schoolRoute() ? 'school' : 'personal',
+      school:{connected:!!scope(), verified:!!profile, eligible:profile?.eligible === true, email:profile?.email || school.saved?.email || '', userId:scope(),
+        mode:profile?.mode ?? null, busy:authBusy, status},
+      threadScope:JSON.stringify([scope(),schoolRoute() ? 'school' : 'personal', identity()]),
+      status:schoolRoute() ? status : base.status}
+  }
+  function notify() { if (!closed) emit({type:'state', state:state()}) }
+  function decorate(turn) { return {...turn, canCreateCandidate:contexts.has(turn.id), sharing:annotations.get(turn.id) || null} }
+  function emitTurn(accountId, problemId, turn) {
+    if (!closed) emit({type:'turn', accountId, problemId, turn:decorate(turn)})
+  }
+  function startPersonal() {
+    personal?.close()
+    const current = ++generation
+    histories.clear(); annotations.clear(); contexts.clear()
+    const folder = scope() ? join(userData,'students',createHash('sha256').update(scope()).digest('hex')) : userData
+    personalState = blank
+    personal = makePersonal({...options, userData:folder, emit(event) {
+      if (generation !== current || closed) return
+      if (event.type === 'state') { personalState = event.state; notify() }
+      else if (!schoolRoute()) {
+        if (outgoingContext && !event.turn.answer && !contexts.has(event.turn.id) && event.turn.state === 'receiving' && sharingEnabled()) contexts.set(event.turn.id,outgoingContext)
+        emitTurn(event.accountId, event.problemId, event.turn)
+      }
+    }})
+  }
+  startPersonal()
+  async function refresh() {
+    if (!scope()) return
+    if (syncing) return syncing
+    const current = generation, version = settingVersion
+    const work = school.profile().then(data => {
+      if (generation !== current || version !== settingVersion) return
+      profile = data; status = profile.eligible ? '' : 'このASVアカウントでの質問には、個人のChatGPTを利用してください。'
+      if (profile.mode === 'off' || profile.mode == null) {
+        contexts.clear()
+        for (const [id, entry] of annotations) if (entry.status === 'pending') annotations.set(id, {status:'none'})
+      }
+    }).catch(error => { if (generation === current) { profile = null; status = error.message } })
+      .finally(() => { if (syncing === work) syncing = null; notify() })
+    syncing = work
+    return work
+  }
+  function thread(serial) {
+    if (!histories.has(serial)) histories.set(serial, [])
+    return histories.get(serial)
+  }
+  function rememberSelection() { school.remember({modelId:modelChoice, effort:effortChoice, route}) }
+  function checkIdle() {
+    if (personalState.busy || authBusy || operation) throw new Error('実行中の操作が終わるか、中止してから切り替えてください。')
+  }
+  function requireSchool() { if (!profile?.eligible || !scope()) throw new Error('学校アカウントを確認してください。') }
+  const sharingEnabled = () => profile?.mode === 'auto' || profile?.mode === 'review'
+
+  async function candidate(turn, serial, context, source, receipt) {
+    if (!sharingEnabled() || annotations.has(turn.id)) return
+    const current = generation, accountId = source === 'school' ? 'school:' + scope() : identity()
+    const update = entry => {
+      if (generation !== current || closed) return
+      annotations.set(turn.id, entry)
+      if (identity() === accountId) emitTurn(accountId, serial, turn)
+    }
+    update({status:'working'})
+    try {
+      const result = await school.request('/candidate', {body:{serial, context, prompt:turn.question, answer:turn.answer,
+        turn_id:turn.id, source, ...(source === 'personal' ? {personal_opt_in:true} : {receipt})}})
+      if (result.status === 'pending' && !sharingEnabled()) update({status:'none'})
+      else update(result)
+      if (result.status === 'published' && !closed) emit({type:'qaChanged', problemId:serial})
+    } catch (error) { update({status:'error', message:error.message}) }
+  }
+  async function schoolAnswer(payload) {
+    requireSchool(); checkIdle()
+    const serial = required(payload.problemId), prompt = required(payload.prompt), context = required(payload.context)
+    if (prompt.length > 60000) throw new Error('質問を60,000文字以内にしてください。')
+    const history = thread(serial), messages = [{role:'user',content:prompt}]
+    let length = prompt.length
+    for (let i = history.length - 1; i >= 0; i--) {
+      const turn = history[i]
+      if (turn.state !== 'complete') continue
+      length += turn.question.length + turn.answer.length
+      if (messages.length + 2 > 64 || length > 100000 || turn.answer.length > 60000) break
+      messages.unshift({role:'user',content:turn.question}, {role:'assistant',content:turn.answer})
+    }
+    const turn = {id:randomUUID(), question:prompt, answer:'', state:'receiving'}
+    history.push(turn)
+    const controller = new AbortController(), accountId = identity(), before = state()
+    const permitted = sharingEnabled()
+    operation = {controller, problemId:serial}
+    status = ''
+    emitTurn(accountId, serial, turn); notify()
+    void (async () => {
+      let receipt
+      try {
+        const result = await school.request('/chat', {signal:controller.signal, body:{serial,context,messages,
+          model:before.modelId, effort:before.effort || 'auto', turn_id:turn.id}})
+        controller.signal.throwIfAborted()
+        turn.answer = required(result.answer); turn.state = 'complete'; receipt = result.receipt
+      } catch (error) { turn.state = 'interrupted'; turn.error = controller.signal.aborted ? '回答を中止しました。' : error.message }
+      finally { operation = null; emitTurn(accountId, serial, turn); notify() }
+      if (permitted && receipt && turn.state === 'complete' && !closed) void candidate(turn, serial, context, 'school', receipt)
+    })()
+  }
+
+  async function handle(action, payload = {}) {
+    switch (action) {
+      case 'state':
+        personalState = await personal.handle('state')
+        break
+      case 'schoolRefresh':
+        await refresh(); break
+      case 'schoolLogin':
+      case 'schoolLogout': {
+        checkIdle()
+        authBusy = true; notify()
+        try {
+          if (action === 'schoolLogin') {
+            if (scope()) throw new Error('学校アカウントを切り替えるには、先にログアウトしてください。')
+            await school.login(payload.email,payload.password)
+          } else school.clear()
+          profile = null; syncing = null; status = ''; route = 'school'; modelChoice = null; effortChoice = undefined
+          startPersonal(); personalState = await personal.handle('state')
+          if (action === 'schoolLogin') {
+            await refresh()
+            if (!profile) {
+              const error = status
+              school.clear(); startPersonal(); personalState = await personal.handle('state')
+              throw new Error(error)
+            }
+          }
+        } finally { authBusy = false; notify() }
+        break
+      }
+      case 'provider':
+        checkIdle()
+        if (!['school','personal'].includes(payload.id) || (payload.id === 'school' && !profile?.eligible)) throw new Error('利用するAIを確認してください。')
+        route = payload.id; if (scope()) rememberSelection()
+        if (schoolRoute()) await refresh()
+        break
+      case 'schoolSettings': {
+        requireSchool()
+        if (!choose.has(payload.mode)) throw new Error('登録方法を選んでください。')
+        const current = generation
+        const result = await school.request('/settings', {body:{mode:payload.mode}})
+        if (current === generation && profile) {
+          ++settingVersion
+          profile = {...profile, mode:result.mode}
+          if (result.mode === 'off') {
+            contexts.clear()
+            for (const [id, entry] of annotations) if (entry.status === 'pending') annotations.set(id,{status:'none'})
+          }
+        }
+        notify()
+        break
+      }
+      case 'publicQA': {
+        const path = '/qa?serial=' + encodeURIComponent(required(payload.problemId))
+        if (scope() && profile) {
+          try { return (await school.request(path)).items || [] } catch { /* Public reading also works without a session. */ }
+        }
+        return (await school.request(path, {authenticated:false})).items || []
+      }
+      case 'withdrawQA': {
+        if (!scope()) throw new Error('ASVアカウントを確認してください。')
+        const current = generation
+        await school.request('/decision', {body:{id:required(payload.id),action:'withdraw'}})
+        if (current !== generation) break
+        const history = schoolRoute() ? thread(payload.problemId) : await personal.handle('history',payload)
+        for (const [id, entry] of annotations) if (entry.item?.id === payload.id) {
+          annotations.set(id, {status:'withdrawn'})
+          const turn = history.find(t => t.id === id)
+          if (turn) emitTurn(identity(),payload.problemId,turn)
+        }
+        emit({type:'qaChanged', problemId:payload.problemId})
+        break
+      }
+      case 'personalCandidate': case 'decideCandidate': {
+        requireSchool()
+        if (!sharingEnabled()) throw new Error('やさしいQ&Aへの登録を設定で有効にしてください。')
+        const serial = required(payload.problemId), current = generation, accountId = identity()
+        const source = schoolRoute() ? 'school' : 'personal'
+        const turns = schoolRoute() ? thread(serial) : await personal.handle('history',{problemId:serial})
+        if (current !== generation || accountId !== identity()) throw new Error('アカウントが切り替わりました。')
+        const turn = turns.find(t => t.id === payload.turnId && t.state === 'complete')
+        if (!turn) throw new Error('現在表示中の回答を選んでください。')
+        if (action === 'personalCandidate') {
+          if (source !== 'personal' || !contexts.has(turn.id)) throw new Error('この会話からは候補を作れません。')
+          if (annotations.get(turn.id)?.status === 'error') annotations.delete(turn.id)
+          await candidate(turn,serial,contexts.get(turn.id),'personal')
+        } else {
+          const entry = annotations.get(turn.id)
+          if (entry?.status !== 'pending' || !['dismiss','approve'].includes(payload.decision)) throw new Error('登録待ちの候補を選んでください。')
+          const result = await school.request('/decision',{body:{id:entry.item.id,action:payload.decision}})
+          if (generation !== current) break
+          annotations.set(turn.id,{...entry, status:result.status === 'published' ? 'published' : 'none'})
+          if (identity() === accountId) emitTurn(accountId,serial,turn)
+          emit({type:'qaChanged', problemId:serial})
+        }
+        break
+      }
+      default: {
+        if (schoolRoute()) {
+          if (action === 'cancel') operation?.controller.abort()
+          else if (action === 'history') return thread(required(payload.problemId)).map(decorate)
+          else if (action === 'send') await schoolAnswer(payload)
+          else if (action === 'models') await refresh()
+          else if (action === 'selectModel' || action === 'selectEffort') {
+            requireSchool(); checkIdle()
+            const selected = state()
+            const model = selected.models.find(m => m.id === (action === 'selectModel' ? payload.id : selected.modelId))
+            if (!model || (action === 'selectEffort' && payload.effort && !model.efforts.includes(payload.effort))) throw new Error('モデルとエフォートを確認してください。')
+            modelChoice = model.id; effortChoice = action === 'selectEffort' ? payload.effort : undefined
+            rememberSelection()
+          } else throw new Error('この操作は個人のChatGPTを選択してから利用してください。')
+        } else if (action === 'history') return (await personal.handle(action,payload)).map(decorate)
+        else {
+          if (authBusy) throw new Error('認証中です。')
+          const current = generation
+          // A personal turn can be proposed only if sharing was enabled when it was sent.
+          if (action === 'send') outgoingContext = payload.context
+          try {
+            const next = await personal.handle(action,payload)
+            if (current === generation) personalState = next
+          } finally { if (action === 'send') outgoingContext = null }
+        }
+      }
+    }
+    return state()
+  }
+  modelChoice = school.saved?.modelId
+  effortChoice = school.saved?.effort
+  return {handle, close() { closed = true; operation?.controller.abort(); personal.close() }}
+}

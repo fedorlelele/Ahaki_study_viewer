@@ -537,7 +537,7 @@ window.addEventListener('keydown', e => {
   const action = Object.keys(actions).find(id => prefs.shortcuts[id] === chord);
   if (!action) return;
   const zoom = action === 'larger' || action === 'smaller';
-  if (!zoom && (!prefs.keysEnabled || $('settings').open)) return;
+  if (!zoom && (!prefs.keysEnabled || $('settings').open || $('sharing-dialog').open)) return;
   if (browseDialog.open && !zoom) {
     if (action !== 'search') return;
     browseDialog.close();

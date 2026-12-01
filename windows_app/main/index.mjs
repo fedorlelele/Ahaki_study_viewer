@@ -4,14 +4,15 @@ import {join, extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {createQuestionBank} from './question-bank.mjs';
-import {createChatService} from './chat.mjs';
+import {createDesktopChat} from './desktop-chat.mjs';
 import {createSpeech} from './speech.mjs';
 import {createUpdater} from './updates.mjs';
 import {uploadAnswers} from './answer-upload.mjs';
 
 const page = 'asv://local/renderer/index.html';
 protocol.registerSchemesAsPrivileged([{scheme:'asv',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
-const chatActions = new Set(['state','ackWelcome','history','signIn','selectAccount','signOut','models','selectModel','selectEffort','send','cancel','usage']);
+const chatActions = new Set(['state','ackWelcome','history','signIn','selectAccount','signOut','models','selectModel','selectEffort','send','cancel','usage',
+  'schoolLogin','schoolLogout','schoolRefresh','schoolSettings','provider','personalCandidate','decideCandidate','publicQA','withdrawQA']);
 let window, chat, speech;
 
 async function openLink(raw) {
@@ -23,7 +24,7 @@ async function openLink(raw) {
 
 function start() {
   const root = app.getAppPath(), userData = app.getPath('userData');
-  const rendererFiles = new Set(['index.html','study.css','study.js','study-core.mjs','answer-history.mjs','chat.mjs','chat.css','chat-markdown.mjs']);
+  const rendererFiles = new Set(['index.html','study.css','study.js','study-core.mjs','answer-history.mjs','chat.mjs','chat.css','chat-markdown.mjs','school-ui.mjs']);
   const mime = {'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8'};
   protocol.handle('asv', async request => {
     const url = new URL(request.url);
@@ -49,7 +50,7 @@ function start() {
       filters:[{name:'読み辞書（Jukugo.usr）',extensions:['usr']},{name:'すべてのファイル',extensions:['*']}]});
     return result.canceled ? null : result.filePaths[0];
   }});
-  chat = createChatService({userData,safeStorage,openExternal:openLink,emit:e => send('chat:changed',e)});
+  chat = createDesktopChat({userData,safeStorage,openExternal:openLink,emit:e => send('chat:changed',e)});
   const updates = createUpdater({version:app.getVersion(),arch:process.arch,cache:join(app.getPath('temp'),'ASV-updates'),
     notify:s => send('updates:changed',s), install: async path => {
       if (!app.isPackaged || process.platform !== 'win32') throw new Error('更新はインストール済みのWindows版で実行してください。');

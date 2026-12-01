@@ -1,3 +1,4 @@
+import { mountSchool, displaySharing } from './school-ui.mjs'
 import { renderMarkdown, spokenMarkdown } from './chat-markdown.mjs'
 
 const efforts = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '非常に高い', max: '最大' }
@@ -38,10 +39,12 @@ export function mountChat(window, panel, api) {
   const document = window.document
   panel.innerHTML = `
     <header class="chat-head">
-      <div><h2>ChatGPTに質問</h2><p id="chat-question-id"></p></div>
+      <div><h2>AIに質問</h2><p id="chat-question-id"></p></div>
       <button id="chat-close" type="button" aria-label="チャットを閉じる" title="チャットを閉じる">閉じる</button>
     </header>
     <div class="chat-session">
+      <label id="chat-provider-row">使用するAI<select id="chat-provider"><option value="personal">個人のChatGPT</option><option value="school">学校のAI</option></select></label>
+      <button id="chat-school-settings" type="button">学校アカウント・Q&amp;A設定</button>
       <details id="chat-account"><summary>アカウント</summary>
         <label id="chat-account-row">接続先<select id="chat-account-select"></select></label>
         <div class="chat-actions"><button id="chat-add" type="button">別のアカウントを追加</button>
@@ -86,7 +89,7 @@ export function mountChat(window, panel, api) {
   let composing = false, currentKey, historyGeneration = 0, stateVersion = 0, catalogAccount = null
   let activeHistory = null, sendingKey = null, pendingSignIn = null
   const drafts = new Map()
-  const key = id => JSON.stringify([snapshot.signedIn, snapshot.activeAccountId, id])
+  const key = id => JSON.stringify([snapshot.threadScope ?? snapshot.activeAccountId, snapshot.signedIn, id])
   const account = () => snapshot.signedIn ? snapshot.activeAccountId : null
   const followBottom = () => {
     const region = get('transcript')
@@ -119,25 +122,29 @@ export function mountChat(window, panel, api) {
 
   function showState(next) {
     if (!next || !Array.isArray(next.accounts)) return
-    const oldAccount = account()
+    const oldAccount = account(), previous = snapshot
     snapshot = next
     initialized = true
     if (oldAccount !== account()) catalogAccount = null
-    get('account').hidden = !next.accounts.length
+    schoolUI?.showState(next)
+    const isSchool = next.provider === 'school'
+    options(get('provider'), (next.school?.eligible || isSchool) ? [['school','学校のAI'],['personal','個人のChatGPT']] : [['personal','個人のChatGPT']], isSchool ? 'school' : 'personal')
+    get('provider').disabled = next.busy || !(next.school?.eligible || isSchool)
+    get('account').hidden = isSchool || !next.accounts.length
     get('account-row').hidden = !next.accounts.length
     options(get('account-select'), next.accounts.map(profile => [profile.id, profile.label]), next.activeAccountId)
     get('account-select').disabled = next.busy
     get('add').disabled = next.busy
     get('signout').hidden = !next.signedIn
     get('signout').disabled = next.busy
-    get('login').hidden = next.canAsk
+    get('login').hidden = isSchool || next.canAsk
     get('signin').disabled = next.busy
     get('welcome').hidden = !next.planWelcome
-    get('usage').hidden = !next.canAsk && !next.usageLimitReached
+    get('usage').hidden = isSchool || (!next.canAsk && !next.usageLimitReached)
     get('usage').textContent = next.canAsk ? 'プラン使用中' : '利用状況'
     get('usage').setAttribute('aria-label', 'ChatGPTのプラン利用状況を確認')
     get('usage').title = 'ChatGPTの利用状況を確認'
-    get('cancel-login').hidden = !next.busy || !!next.answeringProblemId
+    get('cancel-login').hidden = next.school?.busy || !next.busy || !!next.answeringProblemId
     get('state-message').textContent = next.status || ''
     get('models').hidden = !next.canAsk
     const model = next.models.find(item => item.id === next.modelId)
@@ -158,6 +165,9 @@ export function mountChat(window, panel, api) {
     get('model-refresh').textContent = next.modelError ? 'モデル一覧を再読み込み' : 'モデル一覧を更新'
     if (expanded) {
       switchThread()
+      if (previous.school?.mode !== next.school?.mode || previous.school?.eligible !== next.school?.eligible) {
+        for (const view of views.values()) showTurn(view.turn)
+      }
       if (next.canAsk && catalogAccount !== account()) {
         catalogAccount = account()
         void act('models', { force: false })
@@ -186,8 +196,9 @@ export function mountChat(window, panel, api) {
       article.className = 'chat-turn'
       article.innerHTML = `<div class="chat-user"><h3>あなた</h3><p></p></div>
         <div class="chat-response"><h3>ChatGPT</h3><div class="chat-markdown"></div>
-          <p class="chat-turn-status"></p><div class="chat-actions"></div></div>`
+          <p class="chat-turn-status"></p><div class="chat-actions"></div><div class="chat-sharing"></div></div>`
       article.querySelector('.chat-user p').textContent = turn.question
+      article.querySelector('.chat-response h3').textContent = snapshot.provider === 'school' ? '学校のAI' : 'ChatGPT'
       view = { article, body: article.querySelector('.chat-markdown'), status: article.querySelector('.chat-turn-status'),
         buttons: article.querySelector('.chat-response .chat-actions'), turn: null }
       views.set(turn.id, view)
@@ -220,6 +231,13 @@ export function mountChat(window, panel, api) {
         view.buttons.append(button)
       }
     } else if (turn.state === 'receiving' && turn.answer) view.status.textContent = ''
+    const sharingKey = JSON.stringify([turn.state,turn.sharing,snapshot.school?.eligible,snapshot.school?.mode])
+    if (view.sharingKey !== sharingKey) {
+      view.sharingKey = sharingKey
+      const id = question?.serial
+      displaySharing(document, view.article.querySelector('.chat-sharing'), {turn, state:snapshot,
+        act:(name,args) => act(name,{...args,problemId:id})})
+    }
   }
 
   async function switchThread(force = false) {
@@ -267,7 +285,7 @@ export function mountChat(window, panel, api) {
   }
 
   async function send() {
-    if (!snapshot.canAsk) { announce('質問するにはChatGPTプランの利用を許可してください。'); return }
+    if (!snapshot.canAsk) { announce(snapshot.provider === 'school' ? '学校アカウントを確認してください。' : '質問するにはChatGPTプランの利用を許可してください。'); return }
     if (!question || snapshot.busy || sendingKey !== null || !prompt.value.trim()) return
     const original = prompt.value
     const originalKey = currentKey
@@ -300,6 +318,7 @@ export function mountChat(window, panel, api) {
     prompt.focus()
     if (!initialized) await act('state')
     else showState(snapshot)
+    if (snapshot.school?.connected) void act('schoolRefresh')
   }
   function endView() {
     expanded = false
@@ -330,7 +349,9 @@ export function mountChat(window, panel, api) {
     } finally { pendingSignIn = null }
   }
 
+  const schoolUI = mountSchool(window,invoke,showState)
   api.chat.subscribe(event => {
+    if (event.type === 'qaChanged') { emit('asv:qa-changed',event.problemId); return }
     if (event.type === 'state') { ++stateVersion; showState(event.state); return }
     if (event.type !== 'turn' || !expanded || event.accountId !== account() || event.problemId !== question?.serial) return
     const turn = event.turn
@@ -345,12 +366,14 @@ export function mountChat(window, panel, api) {
         region.scrollTop += answer.getBoundingClientRect().top - region.getBoundingClientRect().top - 8
       } else scrollLatest()
     }
-    if (turn.state === 'complete') announce('ChatGPTの回答を受信しました。', true)
+    if (turn.state === 'complete' && !turn.sharing) announce('AIの回答を受信しました。', true)
     if (turn.state === 'interrupted') announce(turn.error || '回答を中止しました。')
   })
   window.addEventListener('asv:problem', event => setProblem(event.detail))
   window.addEventListener('asv:chat', event => void open(event.detail))
   window.addEventListener('asv:chat-closed', () => { if (expanded) endView() })
+  get('provider').addEventListener('change', event => void act('provider',{id:event.target.value}))
+  get('school-settings').addEventListener('click', () => schoolUI?.openSettings())
   get('close').addEventListener('click', close)
   get('signin').addEventListener('click', () => void signIn(false))
   get('add').addEventListener('click', () => void signIn(true))
@@ -386,6 +409,7 @@ export function mountChat(window, panel, api) {
     event.preventDefault()
     void Promise.resolve(api.openExternal(link.href)).catch(error => announce(errorMessage(error)))
   })
+  void schoolUI?.initialize()
   emit('asv:chat-ready')
 }
 

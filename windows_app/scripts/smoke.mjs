@@ -70,6 +70,68 @@ async function checkChatDisclosures(session, page) {
   }
 }
 
+async function checkDesktopSharing(session, page) {
+  const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
+  await session.evaluate(({BrowserWindow}, original) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const school = {connected:true, verified:true, eligible:true, userId:'demo',email:'demo@example.test',mode:null};
+    const state = {...original, provider:'school', signedIn:true, canAsk:true, activeAccountId:'school:demo',
+      threadScope:'school:demo', school};
+    const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
+    const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答',canCreateCandidate:true};
+    globalThis.asvSmokePublication = [];
+    const updateTurn = () => contents.send('chat:changed',{type:'turn',accountId:state.activeAccountId,problemId:'A01-001',turn});
+    contents.ipc.handle('chat:request',(_e,name,payload) => {
+      if (name === 'schoolSettings') school.mode = payload.mode;
+      if (name === 'provider') {
+        state.provider = payload.id; state.activeAccountId = 'personal:demo'; state.threadScope = 'personal:demo';
+      }
+      if (name === 'history') return state.provider === 'personal' ? [turn] : [];
+      if (name === 'personalCandidate') {
+        globalThis.asvSmokePublication.push(name);
+        turn.sharing = {status:'pending',item}; updateTurn();
+      }
+      if (name === 'decideCandidate') {
+        globalThis.asvSmokePublication.push(payload.decision);
+        turn.sharing = {status:'published',item}; updateTurn();
+      }
+      if (name === 'publicQA') return [item];
+      return state;
+    });
+    contents.send('chat:changed',{type:'state',state});
+  },previous);
+  try {
+    await page.locator('#sharing-dialog[open]').waitFor();
+    assert.equal(await page.locator('#sharing-mode').inputValue(),'auto');
+    assert.match(await page.locator('#sharing-explanation').innerText(),/全利用者/);
+    await page.locator('#sharing-save').press('Enter');
+    await page.locator('#sharing-dialog').waitFor({state:'hidden'});
+    await page.locator('#chat-provider').selectOption('personal');
+    await page.getByRole('button',{name:'この質問と回答を学校のAIに送り、共有候補を作る'}).press('Enter');
+    const field = page.getByRole('textbox',{name:'公開候補の質問',exact:true});
+    assert.equal(await field.inputValue(),'共有する質問ですか？');
+    await field.focus();
+    await field.press('Home');
+    await field.press('ArrowRight');
+    assert.equal(await field.evaluate(el => el.selectionStart),1);
+    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['personalCandidate']);
+    await page.getByRole('button',{name:'この内容で登録する'}).press('Enter');
+    await page.getByText('やさしいQ&Aに登録しました。',{exact:true}).waitFor();
+    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['personalCandidate','approve']);
+    const summary = page.locator('#public-qa summary');
+    await summary.press('Enter');
+    assert.equal(await page.getByRole('textbox',{name:'回答 1',exact:true}).inputValue(),'公開する回答です。');
+    await summary.press('Enter');
+  } finally {
+    await session.evaluate(({BrowserWindow}, original) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      contents.ipc.removeHandler('chat:request');
+      contents.send('chat:changed',{type:'state',state:original});
+      delete globalThis.asvSmokePublication;
+    },previous);
+  }
+}
+
 async function checkSharedQuestions(page) {
   const ids = [
     'A01-047','A17-040','A18-043','A23-037','A25-032','A34-023','A08-045','A11-047',
@@ -277,6 +339,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id),'chat-prompt');
   assert.equal(await page.evaluate(async () => (await window.asv.chat.invoke('state')).signedIn),false);
   await checkChatDisclosures(current.session, page);
+  await checkDesktopSharing(current.session, page);
   await page.locator('#chat-close').click();
   await page.locator('#settings-open').click();
   const shortcut = page.locator('#shortcut-list [data-action=search]');
