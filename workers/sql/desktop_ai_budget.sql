@@ -4,6 +4,8 @@ lock table public.desktop_ai_usage in share row exclusive mode;
 alter table public.desktop_ai_usage add column if not exists billing_state text
   check (billing_state in ('reserved','metered','rejected','unmetered','unconfirmed'));
 
+alter table public.desktop_ai_usage add column if not exists cache_write_tokens integer not null default 0 check (cache_write_tokens >= 0);
+
 -- Independent of auth.users. Deleting an account must never refund provider spend.
 -- An open interval also reserves funds in any subsequent UTC month it overlaps.
 create table if not exists public.desktop_ai_budget_ledger (
@@ -40,9 +42,9 @@ declare
   stamp timestamptz;
   month_start timestamptz;
   out_limit integer;
-  -- 400,000 is the pinned model's entire context window, including envelope
-  -- and schema. Assuming all of it is uncached input is an upper bound.
-  max_input constant integer := 400000;
+  -- Standard tier, 30-minute cache writes, long-context rates.
+  max_input constant integer := 922000;
+  long_context boolean;
   used numeric;
   charge numeric;
   hold numeric;
@@ -55,12 +57,12 @@ begin
   perform pg_advisory_xact_lock(19750924, 6000);
   stamp := clock_timestamp();
   if tg_op = 'INSERT' then
-    if new.model <> 'gpt-5.4-mini-2026-03-17' or new.status <> 'started' or new.billing_state is distinct from 'reserved' then
+    if new.model <> 'gpt-6.2-sol' or new.status <> 'started' or new.billing_state is distinct from 'reserved' then
       raise exception 'Unsupported school AI billing configuration' using errcode='PT503';
     end if;
     new.created_at := stamp;
     out_limit := case new.kind when 'chat' then 8192 when 'candidate' then 2048 end;
-    hold := (max_input * 0.75 + out_limit * 4.50) / 1000000;
+    hold := (max_input * 5.00 + out_limit * 15.00) / 1000000;
     month_start := date_trunc('month',stamp at time zone 'UTC') at time zone 'UTC';
     select coalesce(sum(b.amount_usd), 0) into used from public.desktop_ai_budget_ledger b
       where b.closed_at is null or b.closed_at >= month_start;
@@ -72,14 +74,19 @@ begin
   end if;
 
   if old.status <> 'started' or new.status = 'started' then return new; end if;
-  if old.model <> 'gpt-5.4-mini-2026-03-17' then return new; end if;
+  if old.model <> 'gpt-6.2-sol' then return new; end if;
   -- Only a confirmed pre-generation rejection releases the full reservation.
   if new.billing_state = 'rejected' and new.status = 'failed' then
     charge := 0;
   elsif new.billing_state = 'metered' and new.input_tokens between 1 and max_input
         and new.cached_tokens between 0 and new.input_tokens
+        and new.cache_write_tokens between 0 and new.input_tokens - new.cached_tokens
         and new.output_tokens between 0 and (case new.kind when 'chat' then 8192 else 2048 end) then
-    charge := ((new.input_tokens-new.cached_tokens)*0.75 + new.cached_tokens*0.075 + new.output_tokens*4.50)/1000000;
+    long_context := new.input_tokens > 272000;
+    charge := (((new.input_tokens - new.cached_tokens - new.cache_write_tokens) * 2.00
+                  + new.cached_tokens * 0.10 + new.cache_write_tokens * 2.50)
+                 * (case when long_context then 2 else 1 end)
+                + new.output_tokens * (case when long_context then 15.00 else 10.00 end)) / 1000000;
   elsif new.billing_state = 'unmetered' then
     -- A terminal response with no trustworthy token counts still costs up to
     -- the hold, but cannot start incurring new charges in a later month.

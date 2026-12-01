@@ -97,7 +97,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         if (redirectStatus) return new Response(null,{status:redirectStatus,headers:{Location:'https://untrusted.invalid/redirect'}});
         assert.equal(body.store,false);
         if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
-        return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:omitUsage ? undefined : {input_tokens:90,output_tokens:12}});
+        return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:omitUsage ? undefined : {input_tokens:90,input_tokens_details:{cached_tokens:4,cache_write_tokens:8},output_tokens:12}});
       }
       throw new Error('Unexpected fixture request: ' + url.origin + url.pathname);
     } catch (err) { fetchError = err; throw err; }
@@ -128,8 +128,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const initial = await invoke('/desktop-ai/session');
     assert.equal(initial.eligible,true); // An empty roster is sufficient.
     assert.equal(initial.preferred_provider,'school');
-    assert.deepEqual(initial.models,[{id:'gpt-5.4-mini',efforts:['medium']}]);
-    assert.equal(initial.default_model,'gpt-5.4-mini');
+    assert.deepEqual(initial.models,[{id:'gpt-6.2-sol',efforts:['medium']}]);
+    assert.equal(initial.default_model,'gpt-6.2-sol');
     assert.equal(initial.default_effort,'medium');
     assert.equal(initial.mode,null);
     assert.equal(initial.personal_mode,null);
@@ -155,9 +155,10 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(providerCalls.length,0);
     // Older clients could select another listed model. The school chooses both values on the server.
     const unconfirmed = await invoke('/desktop-ai/chat',{...chatInput(),model:'gpt-5.4',effort:'high'});
-    assert.equal(unconfirmed.model,'gpt-5.4-mini');
-    assert.equal(providerCalls.at(-1).model,'gpt-5.4-mini-2026-03-17');
+    assert.equal(unconfirmed.model,'gpt-6.2-sol');
+    assert.equal(providerCalls.at(-1).model,'gpt-6.2-sol');
     assert.equal(providerCalls.at(-1).service_tier,'default');
+    assert.equal(providerCalls.at(-1).prompt_cache_options.ttl,'30m');
     assert.equal(providerCalls.at(-1).max_output_tokens,8192);
     assert.equal(providerCalls.at(-1).reasoning.effort,'medium');
     assert.equal(unconfirmed.receipt,null);
@@ -269,7 +270,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const noUsage = chatInput();
     await invoke('/desktop-ai/chat',noUsage);
     const unknown = await db.query('select amount_usd::float8 as n,closed_at from desktop_ai_budget_ledger join desktop_ai_usage using(id) where turn_id=$1',[noUsage.turn_id]);
-    assert.equal(unknown.rows[0].n,0.336864);
+    assert.equal(unknown.rows[0].n,4.73288);
     assert.ok(unknown.rows[0].closed_at);
     await invoke('/desktop-ai/chat',noUsage,'alice',409);
     const currentCalls = providerCalls.length;
