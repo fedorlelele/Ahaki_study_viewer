@@ -52,6 +52,10 @@ test('desktop school AI: database privacy, per-account consent, publication and 
           has_table_privilege($1,'public.desktop_ai_settings','update') as consent,
           has_table_privilege($1,'public.desktop_ai_usage','select') as usage,
           has_function_privilege($1,'public.desktop_ai_decide(uuid,uuid,text,boolean)','execute') as decide,
+          has_function_privilege($1,'public.desktop_ai_web_qa_index()','execute') as web_index,
+          has_function_privilege($1,'public.desktop_ai_set_provider_mode(uuid,text,text,boolean)','execute') as web_consent,
+          has_function_privilege($1,'public.desktop_ai_decide(uuid,uuid,text,boolean,uuid)','execute') as web_decide,
+          has_function_privilege($1,'public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean,uuid)','execute') as web_candidate,
           has_function_privilege($1,'public.desktop_ai_usage_report(date,date)','execute') as report`, [role]);
         assert.ok(Object.values(row).every(v => v === false));
       }
@@ -130,6 +134,39 @@ test('desktop school AI: database privacy, per-account consent, publication and 
       assert.deepEqual(report.models[0], { model:'model-a', questions:1, extractions:1, input_tokens:80,
         cached_input_tokens:20, output_tokens:40, estimated_usd:0.002 });
     });
+  } finally { await db.close(); }
+});
+
+test('Web consent migration and legacy RPC signatures never expand old publications', async () => {
+  const db = new PGlite();
+  const owner = randomUUID(), oldPost = randomUUID(), pending = randomUUID();
+  const sql = readFileSync(join(__dirname,'../workers/sql/desktop_ai.sql'),'utf8');
+  try {
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users(id uuid primary key,email text)');
+    await db.query('insert into auth.users values($1)',[owner]);
+    // A populated table from the desktop-only release, without the new audience columns.
+    await db.exec(`create table desktop_ai_qa (
+      id uuid primary key, owner_id uuid references auth.users(id), turn_id uuid, serial text, source text, status text,
+      question text, answer text, lease uuid, started_at timestamptz default now(), published_at timestamptz,
+      personal_per_settings boolean not null default false, unique(owner_id,turn_id))`);
+    await db.query(`insert into desktop_ai_qa(id,owner_id,turn_id,serial,source,status,question,answer,published_at)
+      values($1,$2,gen_random_uuid(),'A06-048','school','published','旧公開','旧回答',now()),
+            ($3,$2,gen_random_uuid(),'A06-048','school','pending','旧候補','旧回答',null)`,[oldPost,owner,pending]);
+    await db.exec(sql);
+    const settings = async (mode,web) => (await db.query('select desktop_ai_set_provider_mode($1,$2,$3,$4) as v',
+      [owner,'school',mode,web])).rows[0].v;
+    const consent = await settings('review',true);
+    assert.ok(consent.school_web && consent.school_revision);
+    await db.exec(sql);
+    const approveOld = await db.query("select desktop_ai_decide($1,$2,'approve',false,$3) as v",[owner,pending,consent.school_revision]);
+    assert.equal(approveOld.rows[0].v.status,'published'); assert.equal(approveOld.rows[0].v.item.web_share,false);
+    const unchanged = (await db.query("select desktop_ai_set_provider_mode($1,'school','review') as v",[owner])).rows[0].v;
+    assert.equal(unchanged.school_web,true); assert.equal(unchanged.school_revision,consent.school_revision);
+    const changed = (await db.query("select desktop_ai_set_mode($1,'auto') as v",[owner])).rows[0].v;
+    assert.equal(changed.school_web,null); assert.notEqual(changed.school_revision,consent.school_revision);
+    const rows = (await db.query("select status,web_share_revision from desktop_ai_qa order by id")).rows;
+    assert.deepEqual(rows,[{status:'published',web_share_revision:null},{status:'published',web_share_revision:null}]);
+    assert.deepEqual((await db.query('select desktop_ai_web_qa_index() as v')).rows[0].v,[]);
   } finally { await db.close(); }
 });
 

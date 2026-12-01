@@ -18,6 +18,8 @@ alter table public.desktop_ai_settings
   alter column mode drop not null,
   add column if not exists personal_mode text check (personal_mode in ('auto','review','off')),
   add column if not exists personal_revision uuid,
+  add column if not exists school_web boolean,
+  add column if not exists personal_web boolean,
   add column if not exists preferred_provider text not null default 'school'
     check (preferred_provider in ('school','personal'));
 
@@ -38,6 +40,7 @@ create table if not exists public.desktop_ai_usage (
   settings_revision uuid,
   created_at timestamptz not null default now()
 );
+alter table public.desktop_ai_usage add column if not exists web_share_revision uuid;
 create index if not exists desktop_ai_usage_date_idx on public.desktop_ai_usage(created_at);
 create unique index if not exists desktop_ai_chat_turn_idx on public.desktop_ai_usage(user_id,turn_id)
   where kind = 'chat' and status <> 'failed';
@@ -60,7 +63,12 @@ create table if not exists public.desktop_ai_qa (
          or (status in ('generating','none') and question is null and answer is null))
 );
 -- A personal draft created by an older client must always be previewed.
-alter table public.desktop_ai_qa add column if not exists personal_per_settings boolean not null default false;
+alter table public.desktop_ai_qa
+  add column if not exists personal_per_settings boolean not null default false,
+  add column if not exists web_share_revision uuid;
+-- No backfill: existing published posts, pending drafts and receipts remain desktop-only.
+create index if not exists desktop_ai_web_published_idx on public.desktop_ai_qa(serial,published_at,id)
+  where status='published' and web_share_revision is not null;
 
 create or replace function public.desktop_ai_question_key(q text) returns text
 language sql immutable strict parallel safe set search_path = pg_catalog
@@ -79,7 +87,7 @@ alter table public.desktop_ai_qa enable row level security;
 revoke all on public.desktop_ai_students, public.desktop_ai_settings, public.desktop_ai_usage, public.desktop_ai_qa from public, anon, authenticated;
 grant select,insert,update,delete on public.desktop_ai_students, public.desktop_ai_settings, public.desktop_ai_usage, public.desktop_ai_qa to service_role;
 
-create or replace function public.desktop_ai_set_provider_mode(p_user uuid,p_source text,p_mode text)
+create or replace function public.desktop_ai_set_provider_mode(p_user uuid,p_source text,p_mode text,p_web_share boolean)
 returns jsonb language plpgsql set search_path=public,pg_temp as $$
 declare
   s desktop_ai_settings;
@@ -89,14 +97,21 @@ begin
     raise exception 'invalid sharing settings' using errcode='22023';
   end if;
   perform pg_advisory_xact_lock(hashtextextended(p_user::text,0));
+  if p_web_share is true and p_mode='off' then
+    raise exception 'Sharing is off' using errcode='22023';
+  end if;
   if p_source='personal' then
-    insert into desktop_ai_settings(user_id,personal_mode,personal_revision) values (p_user,p_mode,gen_random_uuid())
-      on conflict (user_id) do update set personal_mode=excluded.personal_mode,personal_revision=excluded.personal_revision
-      where desktop_ai_settings.personal_mode is distinct from excluded.personal_mode;
+    insert into desktop_ai_settings(user_id,personal_mode,personal_revision,personal_web)
+      values (p_user,p_mode,gen_random_uuid(),p_web_share)
+      on conflict (user_id) do update set personal_mode=excluded.personal_mode,personal_revision=excluded.personal_revision,
+        personal_web=excluded.personal_web
+      where desktop_ai_settings.personal_mode is distinct from excluded.personal_mode
+        or (p_web_share is not null and desktop_ai_settings.personal_web is distinct from p_web_share);
   else
-    insert into desktop_ai_settings(user_id,mode) values (p_user,p_mode)
-      on conflict (user_id) do update set mode=excluded.mode,revision=gen_random_uuid()
-      where desktop_ai_settings.mode is distinct from excluded.mode;
+    insert into desktop_ai_settings(user_id,mode,school_web) values (p_user,p_mode,p_web_share)
+      on conflict (user_id) do update set mode=excluded.mode,revision=gen_random_uuid(),school_web=excluded.school_web
+      where desktop_ai_settings.mode is distinct from excluded.mode
+        or (p_web_share is not null and desktop_ai_settings.school_web is distinct from p_web_share);
   end if;
   changed := found;
   select * into s from desktop_ai_settings where user_id=p_user;
@@ -107,8 +122,21 @@ begin
       where owner_id=p_user and (status='generating' or (p_mode='off' and status='pending'))
         and (source=p_source or (p_source='school' and source='personal' and s.personal_mode is null));
   end if;
-  return jsonb_build_object('mode',s.mode,'personal_mode',s.personal_mode,'personal_revision',s.personal_revision);
+  if changed then
+    -- A pending draft can lose its Web audience but cannot acquire it later.
+    update desktop_ai_qa set web_share_revision=null
+      where owner_id=p_user and source=p_source and status='pending' and web_share_revision is not null;
+  end if;
+  return jsonb_build_object('mode',s.mode,'personal_mode',s.personal_mode,'school_revision',s.revision,
+    'personal_revision',s.personal_revision,'school_web',s.school_web,'personal_web',s.personal_web);
 end $$;
+
+-- A legacy client cannot expand the audience. A change of mode requires a new
+-- Web confirmation, while re-saving the same old mode preserves the existing choice.
+create or replace function public.desktop_ai_set_provider_mode(p_user uuid,p_source text,p_mode text)
+returns jsonb language sql set search_path=public,pg_temp as $$
+  select desktop_ai_set_provider_mode(p_user,p_source,p_mode,null)
+$$;
 
 create or replace function public.desktop_ai_set_mode(p_user uuid,p_mode text)
 returns jsonb language sql set search_path=public,pg_temp as $$
@@ -137,19 +165,28 @@ $$;
 create or replace function public.desktop_ai_candidate_result(r public.desktop_ai_qa)
 returns jsonb language sql stable set search_path=public,pg_temp as $$
   select case when r.status in ('pending','published') then
-    jsonb_build_object('status',r.status,'item',jsonb_build_object('id',r.id,'question',r.question,'answer',r.answer))
+    jsonb_build_object('status',r.status,'item',jsonb_build_object('id',r.id,'question',r.question,'answer',r.answer,
+      'web_share',r.web_share_revision is not null,'web_share_revision',r.web_share_revision))
     else jsonb_build_object('status','none') end
 $$;
 
-create or replace function public.desktop_ai_begin_candidate(p_user uuid,p_turn uuid,p_source text,p_serial text,p_revision uuid,p_personal_per_settings boolean)
+create or replace function public.desktop_ai_begin_candidate(p_user uuid,p_turn uuid,p_source text,p_serial text,p_revision uuid,p_personal_per_settings boolean,p_web_share_revision uuid)
 returns jsonb language plpgsql set search_path=public,pg_temp as $$
 declare
   r desktop_ai_qa;
+  web_revision uuid;
 begin
   perform pg_advisory_xact_lock(hashtextextended(p_user::text,0));
   if not exists(select from desktop_ai_consent(p_user,p_source,p_personal_per_settings) where mode<>'off' and revision=p_revision) then
     return jsonb_build_object('status','none');
   end if;
+  if p_web_share_revision=p_revision and exists (
+    select from desktop_ai_settings s where s.user_id=p_user and
+      ((p_source='personal' and p_personal_per_settings and s.personal_web and s.personal_revision=p_revision)
+       or (p_source='school' and s.school_web and s.revision=p_revision and exists (
+         select from desktop_ai_usage u where u.user_id=p_user and u.turn_id=p_turn and u.kind='chat'
+           and u.status='complete' and u.settings_revision=p_revision and u.web_share_revision=p_revision))))
+  then web_revision := p_revision; end if;
   select * into r from desktop_ai_qa where owner_id=p_user and turn_id=p_turn for update;
   if found then
     if r.source<>p_source or r.serial<>p_serial or r.personal_per_settings<>p_personal_per_settings then
@@ -157,13 +194,20 @@ begin
     end if;
     if r.status<>'generating' then return desktop_ai_candidate_result(r); end if;
     if r.started_at > now()-interval '3 minutes' then return jsonb_build_object('status','busy'); end if;
-    update desktop_ai_qa set started_at=now(),lease=gen_random_uuid() where id=r.id returning * into r;
+    update desktop_ai_qa set started_at=now(),lease=gen_random_uuid(),
+      web_share_revision=case when r.web_share_revision=web_revision then web_revision end
+      where id=r.id returning * into r;
   else
-    insert into desktop_ai_qa(owner_id,turn_id,serial,source,status,lease,personal_per_settings)
-      values(p_user,p_turn,p_serial,p_source,'generating',gen_random_uuid(),p_personal_per_settings) returning * into r;
+    insert into desktop_ai_qa(owner_id,turn_id,serial,source,status,lease,personal_per_settings,web_share_revision)
+      values(p_user,p_turn,p_serial,p_source,'generating',gen_random_uuid(),p_personal_per_settings,web_revision) returning * into r;
   end if;
   return jsonb_build_object('status','generate','lease',r.lease);
 end $$;
+
+create or replace function public.desktop_ai_begin_candidate(p_user uuid,p_turn uuid,p_source text,p_serial text,p_revision uuid,p_personal_per_settings boolean)
+returns jsonb language sql set search_path=public,pg_temp as $$
+  select desktop_ai_begin_candidate(p_user,p_turn,p_source,p_serial,p_revision,p_personal_per_settings,null)
+$$;
 
 -- Keep the old signature live during the Worker deployment. Personal proposals
 -- made through it always take the per-turn preview path.
@@ -198,7 +242,7 @@ begin
   return desktop_ai_candidate_result(r);
 end $$;
 
-create or replace function public.desktop_ai_decide(p_user uuid,p_id uuid,p_action text,p_admin boolean)
+create or replace function public.desktop_ai_decide(p_user uuid,p_id uuid,p_action text,p_admin boolean,p_web_share_revision uuid)
 returns jsonb language plpgsql set search_path=public,pg_temp as $$
 declare
   r desktop_ai_qa;
@@ -220,6 +264,11 @@ begin
     return desktop_ai_candidate_result(r);
   end if;
   update desktop_ai_qa set status=new_status,
+    web_share_revision=case when new_status='published' and r.web_share_revision=p_web_share_revision
+      and exists(select from desktop_ai_settings s where s.user_id=owner and
+        ((r.source='school' and s.school_web and s.revision=p_web_share_revision)
+         or (r.source='personal' and s.personal_web and s.personal_revision=p_web_share_revision)))
+      then r.web_share_revision end,
     question=case when new_status='published' then question end,
     answer=case when new_status='published' then answer end,
     published_at=case when new_status='published' then now() end
@@ -227,14 +276,33 @@ begin
   return desktop_ai_candidate_result(r);
 end $$;
 
+create or replace function public.desktop_ai_decide(p_user uuid,p_id uuid,p_action text,p_admin boolean)
+returns jsonb language sql set search_path=public,pg_temp as $$
+  select desktop_ai_decide(p_user,p_id,p_action,p_admin,null)
+$$;
+
+-- Aggregate inside PostgreSQL so the public Web index is independent of PostgREST's row limit.
+create or replace function public.desktop_ai_web_qa_index() returns jsonb
+language sql stable set search_path=pg_catalog,pg_temp as $$
+  select coalesce(jsonb_agg(to_jsonb(p)), '[]'::jsonb) from (
+    select serial, max(published_at) as created_at from public.desktop_ai_qa
+    where status='published' and web_share_revision is not null group by serial
+  ) p
+$$;
+
 revoke execute on function public.desktop_ai_set_provider(uuid,text),public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
   public.desktop_ai_consent(uuid,text,boolean),public.desktop_ai_candidate_result(public.desktop_ai_qa),
   public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean),
   public.desktop_ai_finish_candidate(uuid,uuid,uuid,uuid,text,text),
+  public.desktop_ai_set_provider_mode(uuid,text,text,boolean),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean,uuid),
+  public.desktop_ai_decide(uuid,uuid,text,boolean,uuid),public.desktop_ai_web_qa_index(),
   public.desktop_ai_decide(uuid,uuid,text,boolean),public.desktop_ai_question_key(text) from public,anon,authenticated;
 grant execute on function public.desktop_ai_set_provider(uuid,text),public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
   public.desktop_ai_consent(uuid,text,boolean),public.desktop_ai_candidate_result(public.desktop_ai_qa),
   public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean),
   public.desktop_ai_finish_candidate(uuid,uuid,uuid,uuid,text,text),
+  public.desktop_ai_set_provider_mode(uuid,text,text,boolean),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean,uuid),
+  public.desktop_ai_decide(uuid,uuid,text,boolean,uuid),public.desktop_ai_web_qa_index(),
   public.desktop_ai_decide(uuid,uuid,text,boolean),public.desktop_ai_question_key(text) to service_role;
+notify pgrst,'reload schema';
 commit;

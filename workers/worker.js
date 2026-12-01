@@ -3583,19 +3583,19 @@ async function fetchQuestionQaIndex(env) {
     const detail = await resp.text();
     return jsonResponse({ message: "Supabase fetch failed", detail }, 500);
   }
-  const rows = await resp.json();
-  const serials = Array.isArray(rows) ? rows.map(row => row.serial).filter(Boolean) : [];
-  const unique = Array.from(new Set(serials));
+  const web = await resp.json();
+  // Keep the existing Web index usable while the consent migration propagates.
+  const desktop = await callWorkerRpc(env, "desktop_ai_web_qa_index", {}).catch(() => []);
+  const serials = new Set();
   const latestBySerial = {};
-  if (Array.isArray(rows)) {
-    rows.forEach((row) => {
-      if (!row || !row.serial || !row.created_at) return;
-      if (!latestBySerial[row.serial] || row.created_at > latestBySerial[row.serial]) {
-        latestBySerial[row.serial] = row.created_at;
-      }
-    });
+  for (const row of [...(Array.isArray(web) ? web : []), ...(Array.isArray(desktop) ? desktop : [])]) {
+    if (!row?.serial) continue;
+    serials.add(row.serial);
+    if (row.created_at && (!latestBySerial[row.serial] || Date.parse(row.created_at) > Date.parse(latestBySerial[row.serial]))) {
+      latestBySerial[row.serial] = row.created_at;
+    }
   }
-  return jsonResponse({ serials: unique, latest_by_serial: latestBySerial });
+  return jsonResponse({ serials: Array.from(serials), latest_by_serial: latestBySerial });
 }
 
 async function incrementQaCounter(env, body, field) {
@@ -5507,8 +5507,8 @@ function desktopEligible(user) {
 }
 
 async function desktopSettings(env, userId) {
-  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision,personal_mode,personal_revision,preferred_provider&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
-  return row || {mode:null, revision:null, personal_mode:null, personal_revision:null, preferred_provider:"school"};
+  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision,school_web,personal_mode,personal_revision,personal_web,preferred_provider&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
+  return row || {mode:null, revision:null, school_web:null, personal_mode:null, personal_revision:null, personal_web:null, preferred_provider:"school"};
 }
 
 function desktopCandidateConsent(settings, source, personalPerSettings) {
@@ -5523,6 +5523,7 @@ async function handleDesktopAI(request, env, url) {
     const serial = desktopSerial(url.searchParams.get("serial"));
     const collection = url.searchParams.get("collection") ?? "beginner";
     if (collection === "beginner") return {items:await desktopBeginnerItems(env, serial)};
+    if (collection === "web-community") return {collection, items:await desktopWebItems(env, serial)};
     if (collection !== "community") throw workerError(400, "Q&Aの種類を確認してください。");
     // Expired school credentials should never prevent public reading.
     const user = request.headers.has("Authorization") ? await authenticate(request, env).catch(() => null) : null;
@@ -5537,7 +5538,8 @@ async function handleDesktopAI(request, env, url) {
     if (body.action !== "withdraw" && !desktopEligible(user))
       throw desktopError(403, "ineligible", "本校の生徒だけが登録できます。");
     const result = await callWorkerRpc(env, "desktop_ai_decide", {
-      p_user: user.id, p_id: desktopUUID(body.id), p_action: body.action, p_admin: getRole(user) === "admin"
+      p_user: user.id, p_id: desktopUUID(body.id), p_action: body.action, p_admin: getRole(user) === "admin",
+      p_web_share_revision:body.web_share_revision == null ? null : desktopUUID(body.web_share_revision)
     });
     if (result?.status === "missing") throw workerError(404, "対象のQ&Aが見つかりません。");
     return result;
@@ -5548,6 +5550,7 @@ async function handleDesktopAI(request, env, url) {
     const settings = eligible ? await desktopSettings(env, user.id) : null;
     return {
       user_id: user.id, email: user.email, eligible, mode: settings?.mode ?? null,
+      school_web: settings?.school_web ?? null, personal_web: settings?.personal_web ?? null, school_revision: settings?.revision ?? null,
       personal_mode: settings?.personal_mode ?? null, personal_revision: settings?.personal_revision ?? null,
       preferred_provider: eligible ? settings.preferred_provider : "personal",
       models: fixed ? [{id:fixed.model.id, efforts:[fixed.effort]}] : [],
@@ -5571,7 +5574,10 @@ async function handleDesktopAI(request, env, url) {
     const mode = personal ? body.personal_mode : body.mode;
     if ((personal ? body.mode : body.personal_mode) !== undefined || !["auto", "review", "off"].includes(mode))
       throw workerError(400, "登録方法を選んでください。");
-    return callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode});
+    if (body.web_share !== undefined && typeof body.web_share !== "boolean")
+      throw workerError(400, "Web版への掲載設定を確認してください。");
+    return callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode,
+      p_web_share:body.web_share === undefined ? null : (body.web_share && mode !== "off")});
   }
   if (path === "/desktop-ai/chat") return desktopChat(env, user, body);
   if (path === "/desktop-ai/candidate") return desktopCandidate(env, user, body);
@@ -5609,6 +5615,20 @@ async function desktopBeginnerItems(env, serial) {
   return normalizeQuestionBeginnerQaItems(existing[0]?.items).map((item, index) => ({
     id: "existing-" + serial + "-" + index, question: item.question, answer: item.answer, source: "existing", mine: false, can_withdraw:false
   }));
+}
+
+async function desktopWebItems(env, serial) {
+  const items = [];
+  const limit = 100;
+  const path = "desktop_ai_qa?select=id,question,answer,published_at&serial=eq." + serial
+    + "&status=eq.published&web_share_revision=not.is.null&order=published_at.asc,id.asc&limit=" + limit;
+  for (let offset = 0;; offset += limit) {
+    const rows = await desktopRows(env, path + "&offset=" + offset);
+    for (const row of rows) {
+      items.push({id:"desktop-" + row.id, question:row.question, answer:row.answer, published_at:row.published_at});
+    }
+    if (rows.length < limit) return items;
+  }
 }
 
 async function desktopCommunityItems(env, serial, actor, admin = false) {
@@ -5718,13 +5738,15 @@ async function desktopChat(env, user, body) {
     remaining -= content.length;
     messages.unshift({role:message.role, content});
   }
-  const {mode, revision} = await desktopSettings(env, user.id);
+  const {mode, revision, school_web} = await desktopSettings(env, user.id);
+  const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
   const shareable = mode === "auto" || mode === "review";
   const result = await desktopGenerate(env, {
     user, turn, kind:"chat",
     payload: { instructions:DESKTOP_CHAT_INSTRUCTIONS, input:[{role:"user",content:"学習中の問題\n" + context}, ...messages] },
     usageFields: shareable ? async answer => ({
-      receipt_hash:await desktopReceiptHash(user.id, turn, serial, context, messages.at(-1).content, answer), settings_revision:revision
+      receipt_hash:await desktopReceiptHash(user.id, turn, serial, context, messages.at(-1).content, answer), settings_revision:revision,
+      web_share_revision:school_web === true && requestedWebRevision === revision ? revision : null
     }) : null
   });
   return {answer: result.answer, model: result.model, receipt: shareable ? result.id : null};
@@ -5809,9 +5831,10 @@ async function desktopCandidate(env, user, body) {
       throw desktopError(403, "invalid_receipt", "元の学校AIの回答を確認できません。");
     if (receipt.settings_revision !== revision || Date.now() - Date.parse(receipt.created_at) > 86400000) return {status:"none"};
   }
+  const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
   const claim = await callWorkerRpc(env, "desktop_ai_begin_candidate", {
     p_user:user.id, p_turn:turn, p_source:source, p_serial:serial, p_revision:revision,
-    p_personal_per_settings:personalPerSettings
+    p_personal_per_settings:personalPerSettings, p_web_share_revision:requestedWebRevision
   });
   if (claim.status === "busy") throw desktopError(409, "pending", "この候補を作成しています。");
   if (claim.status !== "generate") return claim;

@@ -53,8 +53,11 @@ async function postgresResponse(db, resource, url, options) {
   const clauses = [];
   for (const [key,value] of url.searchParams) {
     if (['select','order','limit','offset'].includes(key)) continue;
-    assert.ok(value.startsWith('eq.'));
-    clauses.push(identifier(key) + '=' + bind(value.slice(3)));
+    if (value === 'not.is.null') clauses.push(identifier(key) + ' is not null');
+    else {
+      assert.ok(value.startsWith('eq.'));
+      clauses.push(identifier(key) + '=' + bind(value.slice(3)));
+    }
   }
   if (clauses.length) sql += ' where ' + clauses.join(' and ');
   if (operation === 'GET' && url.searchParams.has('limit')) {
@@ -80,7 +83,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
   const auth = {alice, outside, administrator};
   const providerCalls = [];
-  const webId = randomUUID();
+  const webId = randomUUID(), consentSerial = 'A01-003';
+  let indexMissing = false;
   let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false, redirectStatus = null;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
@@ -94,6 +98,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         const table = url.pathname.slice('/rest/v1/'.length);
         if (table === 'user_flags') return json(url.searchParams.get('user_id') === 'eq.' + auth.suspended?.id ? [{disabled:true}] : []);
         if (table === 'question_overrides') return json([]);
+        if (indexMissing && table === 'rpc/desktop_ai_web_qa_index') return json({code:'PGRST202'},404);
         if (table === 'question_beginner_qa') return json([{items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
         if (table === 'question_qa') {
           assert.equal(options.headers.apikey,env.SUPABASE_ANON_KEY);
@@ -103,8 +108,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         return await postgresResponse(db, table, url, options);
       }
       if (url.host === 'fedorlelele.github.io') {
-        if (url.pathname.endsWith('/questions_manifest.json')) return json({chunks:[{path:'questions/questions_0001.json',first_serial:serial,last_serial:serial}]});
-        if (url.pathname.endsWith('/questions/questions_0001.json')) return json([problem]);
+        if (url.pathname.endsWith('/questions_manifest.json')) return json({chunks:[{path:'questions/questions_0001.json',first_serial:serial,last_serial:consentSerial}]});
+        if (url.pathname.endsWith('/questions/questions_0001.json')) return json([problem,{...problem,serial:consentSerial}]);
       }
       if (url.href === 'https://api.openai.com/v1/responses') {
         const body = JSON.parse(options.body);
@@ -163,6 +168,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(initial.default_effort,'medium');
     assert.equal(initial.mode,null);
     assert.equal(initial.personal_mode,null);
+    assert.equal(initial.school_web,null); assert.equal(initial.personal_web,null);
     assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).eligible,false);
     assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).preferred_provider,'personal');
     await invoke('/desktop-ai/provider',{provider:'school'},'outside',403);
@@ -295,6 +301,91 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(providerCalls.find(call => call.text?.format?.type === 'json_schema').max_output_tokens,2048);
     assert.equal((await db.query("select amount_usd::float8 as n from desktop_ai_budget_ledger join desktop_ai_usage using(id) where billing_state='rejected'")).rows[0].n,0);
     budget = false;
+    // A second student shares only future, Web-aware turns on a separate question.
+    const student = 'secondStudent';
+    const webPath = '/desktop-ai/qa?collection=web-community&serial='+consentSerial;
+    const webFeed = async (user=null) => {
+      const result = await invoke(webPath,undefined,user);
+      assert.equal(result.collection,'web-community');
+      return result.items;
+    };
+    const index = () => invoke('/ai/question_qa_index',undefined,null);
+    const ask = async revision => {
+      const body = {...chatInput(),serial:consentSerial,...(revision ? {web_share_revision:revision} : {})};
+      return {body, reply:await invoke('/desktop-ai/chat',body,student)};
+    };
+    let sequence = 0;
+    const candidate = async (asked,fields) => {
+      nextAnswer = JSON.stringify({eligible:true,question:'Web同意のテストその'+(++sequence),answer:'回答'});
+      return invoke('/desktop-ai/candidate',{...proposal(asked.body,asked.reply),serial:consentSerial,...fields},student);
+    };
+    const preferences = body => invoke('/desktop-ai/settings',body,student);
+    const legacySchool = await preferences({mode:'auto'});
+    assert.equal(legacySchool.school_web,null);
+    const beforeConsent = await ask();
+    const optedIn = await preferences({source:'school',mode:'auto',web_share:true});
+    assert.notEqual(optedIn.school_revision,legacySchool.school_revision);
+    assert.equal(optedIn.school_web,true); assert.equal(optedIn.personal_web,null);
+    await invoke('/desktop-ai/settings',{mode:'auto',web_share:'true'},student,400);
+    const scope = {web_share_revision:optedIn.school_revision};
+    assert.equal((await candidate(beforeConsent,scope)).status,'none');
+    const fromLegacyChat = await candidate(await ask(),scope);
+    assert.equal(fromLegacyChat.status,'published'); assert.equal(fromLegacyChat.item.web_share,false);
+    const legacyCandidate = await candidate(await ask(scope.web_share_revision),{});
+    assert.equal(legacyCandidate.item.web_share_revision,null);
+    assert.deepEqual(await webFeed(),[]);
+    const current = await ask(scope.web_share_revision);
+    const schoolWeb = await candidate(current,scope);
+    assert.equal(schoolWeb.status,'published'); assert.equal(schoolWeb.item.web_share,true);
+    assert.equal(schoolWeb.item.web_share_revision,scope.web_share_revision);
+    const [post] = await webFeed('administrator');
+    assert.deepEqual(Object.keys(post).sort(),['answer','id','published_at','question']);
+    assert.equal(post.id,'desktop-'+schoolWeb.item.id); assert.equal(post.question,schoolWeb.item.question);
+    assert.deepEqual(await webFeed(),[post]);
+    const listed = await index(); assert.ok(listed.serials.includes(consentSerial));
+    assert.equal(Date.parse(listed.latest_by_serial[consentSerial]),Date.parse(post.published_at));
+    indexMissing = true;
+    const preMigrationIndex = await index();
+    assert.ok(preMigrationIndex.serials.includes(serial)); assert.ok(!preMigrationIndex.serials.includes(consentSerial));
+    indexMissing = false;
+    await preferences({mode:'auto',web_share:false});
+    await invoke('/desktop-ai/decision',{id:schoolWeb.item.id,action:'withdraw'},student);
+    assert.deepEqual(await webFeed(),[]); assert.ok(!(await index()).serials.includes(consentSerial));
+
+    const optPersonal = () => preferences({source:'personal',personal_mode:'review',web_share:true});
+    const personalConsent = await optPersonal();
+    assert.equal(personalConsent.school_web,false); assert.equal(personalConsent.personal_web,true);
+    const personalFields = {web_share_revision:personalConsent.personal_revision};
+    const propose = async (revision,fields) => {
+      nextAnswer = JSON.stringify({eligible:true,question:'個人の新しい疑問その'+(++sequence),answer:'回答'});
+      return invoke('/desktop-ai/candidate',{...privateTurn,serial:consentSerial,turn_id:randomUUID(),
+        personal_revision:revision,...fields},student);
+    };
+    const approve = (item,fields) => invoke('/desktop-ai/decision',{id:item.id,action:'approve',...fields},student);
+    const oldClient = await propose(personalConsent.personal_revision,{});
+    assert.equal(oldClient.status,'pending'); assert.equal(oldClient.item.web_share,false);
+    assert.equal((await approve(oldClient.item,personalFields)).item.web_share,false);
+    const legacyApproval = await propose(personalConsent.personal_revision,personalFields);
+    assert.equal(legacyApproval.item.web_share,true);
+    assert.equal((await approve(legacyApproval.item,{})).item.web_share,false);
+    const wrongScope = await propose(personalConsent.personal_revision,personalFields);
+    assert.equal((await approve(wrongScope.item,{web_share_revision:randomUUID()})).item.web_share,false);
+    const revoked = await propose(personalConsent.personal_revision,personalFields);
+    await preferences({source:'personal',personal_mode:'review',web_share:false});
+    const rejoined = await optPersonal();
+    assert.notEqual(rejoined.personal_revision,personalConsent.personal_revision);
+    assert.equal((await approve(revoked.item,{web_share_revision:rejoined.personal_revision})).item.web_share,false);
+    assert.equal((await propose(personalConsent.personal_revision,personalFields)).status,'none');
+    const personalNew = {web_share_revision:rejoined.personal_revision};
+    const eligibleDraft = await propose(rejoined.personal_revision,personalNew);
+    assert.deepEqual(await webFeed(),[]);
+    assert.equal((await approve(eligibleDraft.item,personalNew)).item.web_share,true);
+    assert.deepEqual((await webFeed()).map(row=>row.id),['desktop-'+eligibleDraft.item.id]);
+    assert.equal((await preferences({source:'personal',personal_mode:'auto'})).personal_web,null);
+    assert.equal((await preferences({mode:'off',web_share:true})).school_web,false);
+    // Existing Web content and all the previously desktop-only items remain outside this dedicated feed.
+    const mainWebFeed = await invoke('/desktop-ai/qa?collection=web-community&serial='+serial,undefined,null);
+    assert.deepEqual(mainWebFeed,{collection:'web-community',items:[]});
     await personalSetting('review');
     nextAnswer = JSON.stringify({eligible:true,question:'Web掲載済みの疑問',answer:'重複回答'});
     const duplicate = await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true});
