@@ -1,6 +1,7 @@
 @testable import ASVChat
 import ASVData
 @testable import ASVMac
+import SwiftUI
 import XCTest
 
 private actor SchoolWorkerFixture {
@@ -136,6 +137,25 @@ private actor SchoolWorkerFixture {
             try await fixture.handle($0)
         }
         return (SchoolAI(service: service, load: load, save: save), fixture)
+    }
+
+    func testSharingSetupRendersAfterFirstSchoolLoginWithoutAnEnvironmentObject() async throws {
+        let (school, _) = setup()
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        await school.verifyCode("012345", remember: false)
+        let firstSource = try XCTUnwrap(school.setupSource)
+        XCTAssertEqual(firstSource, .school)
+
+        _ = NSApplication.shared
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let settings = Preferences(defaults: defaults)
+        for source in [firstSource, .personal] {
+            let view = NSHostingView(rootView: SharingSetup(source: source, school: school, settings: settings))
+            view.frame = NSRect(x: 0, y: 0, width: 480, height: 450)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThanOrEqual(view.fittingSize.width, 420)
+            XCTAssertGreaterThanOrEqual(view.fittingSize.height, 340)
+        }
     }
 
     func testEmailCodeBindsAddressAndKeepsSessionInMemoryThroughRefresh() async {

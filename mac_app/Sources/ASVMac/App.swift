@@ -22,7 +22,9 @@ import SwiftUI
         Window("Ahaki Study Viewer", id: "study") {
             StudyWindow().environmentObject(study).environmentObject(settings).environmentObject(speech).environmentObject(personal.chat).environmentObject(school)
                 .task { await school.restore() }
-                .sheet(item: $school.setupSource) { SharingSetup(source: $0) }
+                .sheet(item: $school.setupSource) { source in
+                    SharingSetup(source: source, school: school, settings: settings)
+                }
                 .frame(minWidth: 680, minHeight: 440)
         }
         .defaultSize(width: 1080, height: 740)

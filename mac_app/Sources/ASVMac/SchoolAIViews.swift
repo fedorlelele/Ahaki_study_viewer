@@ -6,6 +6,7 @@ private let audience = "登録したQ&Aは、ログインしていない人を�
 struct SchoolAccountControls: View {
     @EnvironmentObject private var school: SchoolAI
     @EnvironmentObject private var chat: StudyChat
+    @EnvironmentObject private var settings: Preferences
     @State private var editingSource: SharingSource?
 
     var body: some View {
@@ -30,16 +31,18 @@ struct SchoolAccountControls: View {
             if !school.status.isEmpty { Text(school.status).textSelection(.enabled) }
         }
         .disabled(chat.isBusy || school.changingAccount || school.answeringProblem != nil || school.savingMode)
-        .sheet(item: $editingSource) { SharingSetup(source: $0) }
+        .sheet(item: $editingSource) { source in
+            SharingSetup(source: source, school: school, settings: settings)
+        }
         .onChange(of: school.status) { _, new in if !new.isEmpty { announce(new) } }
     }
 }
 
 struct SharingSetup: View {
     let source: SharingSource
+    @ObservedObject var school: SchoolAI
+    @ObservedObject var settings: Preferences
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var school: SchoolAI
-    @EnvironmentObject private var settings: Preferences
     @State private var choice = SharingMode.auto
     var body: some View {
         ScrollView {
