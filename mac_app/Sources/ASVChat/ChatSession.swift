@@ -54,14 +54,17 @@ struct ChatVault: Codable {
 }
 
 enum ChatKeychain {
-    private static let query: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "ASV.SignInWithChatGPT",
-        kSecAttrAccount: "connections.v1"
-    ]
+    static func accountName(schoolAccount: String?) -> String {
+        schoolAccount.map { "connections.school.v1." + $0 } ?? "connections.v1"
+    }
 
-    static func load() throws -> ChatVault {
-        var read = query
+    private static func query(_ schoolAccount: String?) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "ASV.SignInWithChatGPT",
+         kSecAttrAccount: accountName(schoolAccount: schoolAccount)]
+    }
+
+    static func load(schoolAccount: String?) throws -> ChatVault {
+        var read = query(schoolAccount)
         read[kSecReturnData] = true
         var result: CFTypeRef?
         let code = SecItemCopyMatching(read as CFDictionary, &result)
@@ -70,7 +73,8 @@ enum ChatKeychain {
         return try JSONDecoder().decode(ChatVault.self, from: data)
     }
 
-    static func save(_ vault: ChatVault) throws {
+    static func save(_ vault: ChatVault, schoolAccount: String?) throws {
+        let query = query(schoolAccount)
         let data = try JSONEncoder().encode(vault)
         let changes: [CFString: Any] = [kSecValueData: data]
         let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)

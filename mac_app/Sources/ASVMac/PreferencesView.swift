@@ -69,8 +69,9 @@ struct PreferencesView: View {
                 }
             }.formStyle(.grouped).tabItem { Label("学習データ", systemImage: "arrow.triangle.2.circlepath") }
             Form {
-                Section("ChatGPTとの接続") { AccountControls() }
-            }.formStyle(.grouped).tabItem { Label("ChatGPT", systemImage: "bubble.left.and.bubble.right") }
+                Section("ASVの学校アカウント") { SchoolAccountControls() }
+                Section("個人のChatGPT") { AccountControls() }
+            }.formStyle(.grouped).tabItem { Label("AI質問", systemImage: "bubble.left.and.bubble.right") }
         }
         .padding(10).frame(width: 540, height: 460)
         .sheet(item: $editing) { action in ShortcutEditor(action: action, chord: settings.chord(action)) }

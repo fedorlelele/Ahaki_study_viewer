@@ -8,12 +8,21 @@ import SwiftUI
     @StateObject private var study = StudySession()
     @StateObject private var settings = Preferences()
     @StateObject private var speech = Narrator()
-    @StateObject private var chat = StudyChat()
+    @StateObject private var personal: PersonalChatScope
+    @StateObject private var school: SchoolAI
     @StateObject private var updates = UpdateController()
+
+    init() {
+        let school = SchoolAI()
+        _school = StateObject(wrappedValue: school)
+        _personal = StateObject(wrappedValue: PersonalChatScope(school: school))
+    }
 
     var body: some Scene {
         Window("Ahaki Study Viewer", id: "study") {
-            StudyWindow().environmentObject(study).environmentObject(settings).environmentObject(speech).environmentObject(chat)
+            StudyWindow().environmentObject(study).environmentObject(settings).environmentObject(speech).environmentObject(personal.chat).environmentObject(school)
+                .task { await school.restore() }
+                .sheet(isPresented: $school.showSetup) { SharingSetup() }
                 .frame(minWidth: 680, minHeight: 440)
         }
         .defaultSize(width: 1080, height: 740)
@@ -25,7 +34,7 @@ import SwiftUI
             StudyCommands(settings: settings)
         }
         Settings {
-            PreferencesView().environmentObject(study).environmentObject(settings).environmentObject(chat).environmentObject(speech)
+            PreferencesView().environmentObject(study).environmentObject(settings).environmentObject(personal.chat).environmentObject(school).environmentObject(speech)
         }
     }
 }

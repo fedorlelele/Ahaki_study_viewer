@@ -54,6 +54,7 @@ private struct PlanWelcome: ViewModifier {
 }
 
 struct StudyChatSidebar: View {
+    @EnvironmentObject private var school: SchoolAI
     let problem: ExamQuestion
     let focusRequest: Int
     let close: () -> Void
@@ -66,28 +67,44 @@ struct StudyChatSidebar: View {
     @State private var previousTop: CGFloat = 0
     @State private var showKeyboardHelp = false
 
-    private var turns: [ChatTurn] { chat.turns(for: problem.id) }
+    private var providerTitle: String { school.useSchool ? "学校のAI" : "個人のChatGPT" }
+    private var canSend: Bool { school.useSchool ? school.eligible : chat.canAsk }
+    private var busy: Bool { chat.isBusy || school.answeringProblem != nil || school.changingAccount }
+    private var answeringID: String? { school.useSchool ? school.answeringProblem : chat.answeringProblemID }
+    private var context: String { problem.questionText + "\n正答 " + problem.solutionText }
+    private var turns: [ChatTurn] { school.useSchool ? school.turns(problem.id) : chat.turns(for: problem.id) }
     private var draft: Binding<String> {
-        Binding(get: { chat.draft(for: problem.id) }, set: { chat.setDraft($0, for: problem.id) })
+        Binding(get: { school.useSchool ? school.draft(problem.id) : chat.draft(for: problem.id) }, set: {
+            if school.useSchool { school.setDraft($0, problem.id) }
+            else { chat.setDraft($0, for: problem.id) }
+        })
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("ChatGPT").font(settings.font(0, bold: true)).accessibilityAddTraits(.isHeader)
+                    Text(providerTitle).font(settings.font(0, bold: true)).accessibilityAddTraits(.isHeader)
                     Text(settings.size > 28 ? problem.id : "\(problem.id)　\(problem.subject)")
                         .font(settings.font(-4)).foregroundStyle(.secondary)
                         .accessibilityLabel("\(problem.id)、\(problem.subject)")
                 }
                 Spacer(minLength: 0)
-                if chat.canAsk {
+                Group {
                     Button { showAccount.toggle() } label: {
                         Label("アカウント", systemImage: "person.crop.circle").labelStyle(.iconOnly)
                     }
-                    .help("ChatGPTアカウント")
+                    .help("学校アカウントと個人のChatGPT")
                     .popover(isPresented: $showAccount) {
-                        AccountControls(showsWelcome: false).padding().frame(idealWidth: 300)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                SchoolAccountControls()
+                                Divider()
+                                Text("個人のChatGPT").accessibilityAddTraits(.isHeader)
+                                AccountControls(showsWelcome: false)
+                            }.padding()
+                        }.frame(width: 360, height: 380)
+
                     }
                 }
                 Button(action: close) {
@@ -95,6 +112,12 @@ struct StudyChatSidebar: View {
                 }.help("チャットを閉じる")
             }.font(.system(size: min(20, settings.size))).padding(12)
             Divider()
+            if school.eligible || (school.currentAccount != nil && school.profile == nil) {
+                Picker("使用するAI", selection: Binding(get: { school.useSchool }, set: school.selectSchool)) {
+                    Text("学校のAI").tag(true)
+                    Text("個人のChatGPT").tag(false)
+                }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 5)
+            }
             transcript
             Divider()
             composer
@@ -105,11 +128,14 @@ struct StudyChatSidebar: View {
         .onChange(of: turns.last?.state) { old, new in
             guard old == .receiving else { return }
             switch new {
-            case .complete: announce("ChatGPTの回答を受信しました。")
+            case .complete: announce("\(providerTitle)の回答を受信しました。")
             case let .interrupted(message): announce(message)
             default: break
             }
         }
+        .task { await school.reloadProfile(prompt: false) }
+        .onChange(of: school.useSchool) { _, _ in stopReading() }
+        .onChange(of: school.currentAccount) { _, _ in stopReading() }
         .onChange(of: problem.id) { _, _ in stopReading() }
         .onChange(of: chat.activeAccountID) { _, _ in stopReading() }
         .onChange(of: speech.isSpeaking) { _, active in if !active { readingTurn = nil } }
@@ -121,7 +147,16 @@ struct StudyChatSidebar: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !chat.canAsk { AccountControls(showsWelcome: false) }
+                        if !canSend {
+                            if school.useSchool {
+                                SchoolAccountControls()
+                            } else {
+                                if school.currentAccount == nil {
+                                    Button("学校アカウントでログイン") { showAccount = true }
+                                }
+                                AccountControls(showsWelcome: false)
+                            }
+                        }
                         if turns.isEmpty {
                             Text("送信すると、この問題の本文・選択肢・正答・解説と、この問題についての会話がOpenAIに送られます。")
                                 .foregroundStyle(.secondary).font(settings.font(-4))
@@ -158,13 +193,15 @@ struct StudyChatSidebar: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if chat.canAsk {
+            if school.useSchool && school.eligible {
+                SchoolModelControl()
+            } else if !school.useSchool && chat.canAsk {
                 Link(settings.size > 28 ? "プラン利用中" : "ChatGPTプラン使用中", destination: usagePage)
                     .font(settings.font(-6)).accessibilityHint("利用状況を開く")
                 ChatModelControl()
             }
             ChatComposer(text: draft, problemID: problem.id,
-                         accountID: chat.isSignedIn ? chat.activeAccountID : nil,
+                         accountID: [school.currentAccount ?? "", providerTitle, school.useSchool ? "" : chat.activeAccountID ?? ""].joined(separator: "/"),
                          focusRequest: focusRequest, family: settings.family, size: settings.size, spacing: settings.spacing,
                          send: submit, close: close)
                 .frame(height: min(88, settings.size * 2.5 + settings.spacing))
@@ -176,7 +213,7 @@ struct StudyChatSidebar: View {
                             .padding(.leading, 9).padding(.top, 5).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-            if let other = chat.answeringProblemID, other != problem.id {
+            if let other = answeringID, other != problem.id {
                 Text("\(other) に回答中").font(settings.font(-5))
             }
             ViewThatFits(in: .horizontal) {
@@ -198,12 +235,12 @@ struct StudyChatSidebar: View {
     }
 
     @ViewBuilder private var sendButton: some View {
-        if chat.answeringProblemID == problem.id {
-            Button("中止") { chat.cancel() }.accessibilityLabel("回答を中止")
+        if answeringID == problem.id {
+            Button("中止") { if school.useSchool { school.cancel() } else { chat.cancel() } }.accessibilityLabel("回答を中止")
         } else {
             Button("送信", action: submit).accessibilityLabel("質問を送信")
                 .buttonStyle(.borderedProminent)
-                .disabled(!chat.canAsk || chat.isBusy || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canSend || busy || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
@@ -216,7 +253,7 @@ struct StudyChatSidebar: View {
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
             HStack {
-                Text("ChatGPT").font(settings.font(-4, bold: true)).accessibilityAddTraits(.isHeader)
+                Text(providerTitle).font(settings.font(-4, bold: true)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if turn.state == .complete {
                     let speaking = readingTurn == turn.id && speech.isSpeaking
@@ -239,7 +276,10 @@ struct StudyChatSidebar: View {
             case let .interrupted(message):
                 Text(message)
                 Button("質問を入力欄に戻す") { draft.wrappedValue = turn.question }.disabled(!draft.wrappedValue.isEmpty)
-            case .complete: EmptyView()
+            case .complete:
+                if school.canShare {
+                    TurnSharingView(turn: turn, serial: problem.id, context: context, personal: !school.useSchool)
+                }
             }
         }
     }
@@ -250,10 +290,11 @@ struct StudyChatSidebar: View {
 
     private func submit() {
         guard !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if !chat.canAsk { announce("ChatGPTプランの利用を許可してから送信してください。"); return }
-        guard !chat.isBusy else { return }
+        if !canSend { announce("選んだAIにログインしてから送信してください。"); return }
+        guard !busy else { return }
         stopReading()
-        chat.send(problemID: problem.id, context: problem.questionText + "\n正答 " + problem.solutionText)
+        if school.useSchool { school.send(problem.id, context: context) }
+        else if let id = chat.send(problemID: problem.id, context: context) { school.allowPersonalCandidate(id) }
     }
 }
 

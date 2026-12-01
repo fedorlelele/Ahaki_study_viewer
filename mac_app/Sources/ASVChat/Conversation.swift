@@ -7,10 +7,12 @@ public struct ChatTurn: Identifiable, Equatable {
         case interrupted(String)
     }
 
+    public init(question: String) { self.question = question }
+
     public let id = UUID()
     public let question: String
-    public internal(set) var answer = ""
-    public internal(set) var state = State.receiving
+    public var answer = ""
+    public var state = State.receiving
 }
 
 /// A registration belongs to a particular ChatGPT account and workspace.

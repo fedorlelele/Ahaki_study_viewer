@@ -32,8 +32,12 @@ public final class StudyChat: ObservableObject {
     private let saveVault: (ChatVault) throws -> Void
     private let inferenceSession: URLSession
 
-    public convenience init() {
-        self.init(loadVault: ChatKeychain.load, saveVault: ChatKeychain.save, inferenceSession: OpenAIConnection.http)
+    private var retired = false
+
+    public convenience init(schoolAccount: String? = nil) {
+        self.init(loadVault: { try ChatKeychain.load(schoolAccount: schoolAccount) },
+                  saveVault: { try ChatKeychain.save($0, schoolAccount: schoolAccount) },
+                  inferenceSession: OpenAIConnection.http)
     }
 
     init(loadVault: @escaping () throws -> ChatVault, saveVault: @escaping (ChatVault) throws -> Void,
@@ -48,6 +52,13 @@ public final class StudyChat: ObservableObject {
     }
 
     public func cancel() { operation?.cancel() }
+
+    public func retire() {
+        retired = true
+        cancel()
+        clearCatalog()
+        for refresh in tokenRefreshes.values { refresh.cancel() }
+    }
 
     public func loadModels(force: Bool = false) async {
         guard canAsk, let id = activeAccountID else { return }
@@ -251,17 +262,19 @@ public final class StudyChat: ObservableObject {
     }
 
     /// Capture the question, account and transcript together before starting network work.
-    public func send(problemID: String, context: String) {
+    @discardableResult
+    public func send(problemID: String, context: String) -> UUID? {
         let key = threadKey(problemID)
         guard !isBusy, canAsk, let registration = key.registration,
-              var thread = conversations[key], !context.isEmpty else { return }
+              var thread = conversations[key], !context.isEmpty else { return nil }
         let question = thread.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !question.isEmpty else { return nil }
         let input = thread.requestInput(context: context, question: question)
         let displayedModel = selectedModel
         let preferences = modelPreferences
         let index = thread.turns.count
-        thread.turns.append(ChatTurn(question: question))
+        let turn = ChatTurn(question: question)
+        thread.turns.append(turn)
         thread.draft = ""
         conversations[key] = thread
         isBusy = true
@@ -301,6 +314,7 @@ public final class StudyChat: ObservableObject {
                 if !isSignedIn { status = message }
             }
         }
+        return turn.id
     }
 
     private func accessToken(id: String) async throws -> String {
@@ -398,6 +412,7 @@ public final class StudyChat: ObservableObject {
     }
 
     private func persist(_ next: ChatVault) throws {
+        guard !retired else { throw CancellationError() }
         try saveVault(next)
         vault = next
         updateAccounts()

@@ -65,7 +65,7 @@ struct StudyWindow: View {
                     Label(chatVisible ? "質問サイドバーを閉じる" : "質問サイドバーを開く", systemImage: "sidebar.right")
                 }
                 .disabled(!chatVisible && model.current == nil)
-                .help(chatVisible ? "質問サイドバーを閉じる" : "ChatGPTへの質問サイドバーを開く")
+                .help(chatVisible ? "質問サイドバーを閉じる" : "AIへの質問サイドバーを開く")
             }
             ToolbarItem {
                 SettingsLink { Label("設定", systemImage: "slider.horizontal.3") }

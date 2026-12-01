@@ -7,14 +7,17 @@ public struct StudyWebService: Sendable {
     let pages: URL
     let database: URL
     let publishableKey: String
+    let aiWorker: URL
     let rules: URL
     let transport: Transport
 
     public init(pages: URL, database: URL, publishableKey: String, rules: URL,
+                aiWorker: URL = URL(string: "https://ahaki-api.fedorp4pdk.workers.dev")!,
                 transport: @escaping Transport) {
         self.pages = pages
         self.database = database
         self.publishableKey = publishableKey
+        self.aiWorker = aiWorker
         self.rules = rules
         self.transport = transport
     }
@@ -29,10 +32,12 @@ public struct StudyWebService: Sendable {
               let url = settings.objectForKeyedSubscript("SUPABASE_URL")?.toString(),
               let project = URL(string: url), project.scheme == "https",
               project.host?.hasSuffix(".supabase.co") == true,
+              let endpoint = settings.objectForKeyedSubscript("AI_API_BASE")?.toString(),
+              let aiWorker = URL(string: endpoint), aiWorker.scheme == "https", aiWorker.host != nil,
               let key = settings.objectForKeyedSubscript("SUPABASE_KEY")?.toString(),
               key.hasPrefix("sb_publishable_") else { throw StudySyncError.configuration }
         return Self(pages: URL(string: "https://fedorlelele.github.io/Ahaki_study_viewer/output/web")!,
-                    database: project.appendingPathComponent("rest/v1"), publishableKey: key, rules: rules) { request in
+                    database: project.appendingPathComponent("rest/v1"), publishableKey: key, rules: rules, aiWorker: aiWorker) { request in
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw StudySyncError.response }
             return (data, http)
