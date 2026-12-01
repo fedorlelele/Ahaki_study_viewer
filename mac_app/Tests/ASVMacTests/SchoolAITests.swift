@@ -1,0 +1,390 @@
+@testable import ASVChat
+import ASVData
+@testable import ASVMac
+import XCTest
+
+private actor SchoolWorkerFixture {
+    var candidates: [String] = []
+    var mode: String?
+    var personalMode: String?
+    var personalRevision: UUID?
+    var legacy = false
+    func useLegacyWorker() { legacy = true }
+    var provider = "school"
+    var eligible = true
+    var codeEmails: [String] = []
+    var receivedCodes: [String] = []
+    var refreshes = 0
+
+    func configureAccount(_ provider: String = "school", eligible: Bool = true) {
+        self.provider = provider
+        self.eligible = eligible
+    }
+
+    func authReply(expires: Int = 3600, refresh: String = "test-refresh") -> [String: Any] {
+        ["access_token": "student-token", "refresh_token": refresh, "expires_in": expires,
+         "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
+    }
+
+    func setPersonalMode(_ mode: String) {
+        if personalMode != mode { personalRevision = UUID() }
+        personalMode = mode
+    }
+
+    var settings: [String: Any] {
+        if legacy { return ["mode": mode as Any] }
+        return ["mode": mode as Any, "personal_mode": personalMode as Any,
+                "personal_revision": personalRevision?.uuidString.lowercased() as Any]
+    }
+    var approvalCount = 0
+    var decisionStatus = "published"
+    func simulateDecision(_ status: String) { decisionStatus = status }
+    var publicBearer: String?
+    var denyPublicBearer = false
+    func disableMember() { denyPublicBearer = true }
+
+    func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let url = try XCTUnwrap(request.url)
+        let body = try request.httpBody.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        let payload: [String: Any]
+        let item = ["id": "Q1", "question": "短い質問", "answer": "短い回答"]
+        switch url.path {
+        case "/auth/v1/otp":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
+            XCTAssertTrue(body?["create_user"] as? Bool == true)
+            codeEmails.append(try XCTUnwrap(body?["email"] as? String))
+            return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        case "/auth/v1/verify":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
+            XCTAssertEqual(body?["email"] as? String, codeEmails.last)
+            XCTAssertEqual(body?["type"] as? String, "email")
+            let code = try XCTUnwrap(body?["token"] as? String)
+            receivedCodes.append(code)
+            if code != "012345" {
+                return (Data(#"{"error_code":"otp_expired","msg":"Token has expired"}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+            }
+            payload = authReply(expires: 10)
+        case "/auth/v1/token":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
+            if url.query == "grant_type=refresh_token" {
+                XCTAssertEqual(body?["refresh_token"] as? String, "test-refresh")
+                refreshes += 1
+                payload = authReply(refresh: "rotated-refresh")
+            } else {
+                XCTAssertEqual(body?["password"] as? String, "example")
+                payload = authReply()
+            }
+        case "/desktop-ai/session":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer student-token")
+            var profile = settings.merging(["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": eligible,
+                      "models": [["id": "model-a", "efforts": ["auto", "low"]]], "default_model": "model-a",
+                      "default_effort": "auto"]) { _, fresh in fresh }
+            if !legacy { profile["preferred_provider"] = provider }
+            payload = profile
+        case "/desktop-ai/provider":
+            provider = try XCTUnwrap(body?["provider"] as? String)
+            payload = ["preferred_provider": provider]
+        case "/desktop-ai/chat":
+            let history = try XCTUnwrap(body?["messages"] as? [[String: String]])
+            XCTAssertEqual(history.last?["role"], "user")
+            XCTAssertNil(body?["model"])
+            XCTAssertNil(body?["effort"])
+            payload = ["answer": "学校の回答", "receipt": "receipt"]
+        case "/desktop-ai/settings":
+            if body?["source"] as? String == "personal" {
+                XCTAssertFalse(legacy)
+                XCTAssertNil(body?["mode"])
+                setPersonalMode(try XCTUnwrap(body?["personal_mode"] as? String))
+            } else {
+                mode = try XCTUnwrap(body?["mode"] as? String)
+            }
+            payload = settings
+        case "/desktop-ai/candidate":
+            let source = try XCTUnwrap(body?["source"] as? String)
+            candidates.append(source)
+            if source == "personal" {
+                XCTAssertNil(body?["personal_opt_in"])
+                XCTAssertEqual((body?["personal_revision"] as? String)?.lowercased(), personalRevision?.uuidString.lowercased())
+            }
+            else { XCTAssertEqual(body?["receipt"] as? String, "receipt") }
+            payload = ["status": (source == "school" ? mode : personalMode) == "auto" ? "published" : "pending", "item": item]
+        case "/desktop-ai/decision":
+            XCTAssertEqual(body?["id"] as? String, "Q1")
+            if body?["action"] as? String == "approve" { approvalCount += 1 }
+            payload = ["status": decisionStatus]
+        case "/desktop-ai/qa":
+            publicBearer = request.value(forHTTPHeaderField: "Authorization")
+            if denyPublicBearer, publicBearer != nil {
+                return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+            }
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "A01-001")
+            payload = ["items": [item]]
+        default: throw URLError(.badURL)
+        }
+        return (try JSONSerialization.data(withJSONObject: payload),
+                HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+@MainActor final class SchoolAITests: XCTestCase {
+    private func setup(load: () throws -> SchoolSession? = { nil }, save: @escaping (SchoolSession?) throws -> Void = { _ in }) -> (SchoolAI, SchoolWorkerFixture) {
+        let fixture = SchoolWorkerFixture()
+        let service = StudyWebService(pages: URL(string: "https://pages.invalid")!,
+                                      database: URL(string: "https://db.invalid/rest/v1")!, publishableKey: "public-key",
+                                      rules: URL(fileURLWithPath: "/unused"), aiWorker: URL(string: "https://worker.invalid")!) {
+            try await fixture.handle($0)
+        }
+        return (SchoolAI(service: service, load: load, save: save), fixture)
+    }
+
+    func testEmailCodeBindsAddressAndKeepsSessionInMemoryThroughRefresh() async {
+        var saved: [SchoolSession?] = []
+        let (school, worker) = setup(save: { saved.append($0) })
+        await school.requestCode(to: "student@other.st.spec.ed.jp")
+        await school.requestCode(to: "student@st.spec.ed.jp.example")
+        XCTAssertNil(school.codeDestination)
+        await school.requestCode(to: " Student@ST.SPEC.ED.JP ")
+        XCTAssertEqual(school.codeDestination, "student@st.spec.ed.jp")
+        await school.verifyCode("123456", remember: false)
+        XCTAssertNil(school.session)
+        XCTAssertTrue(school.status.contains("再送"))
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        await school.verifyCode("０１２３４５", remember: false)
+        XCTAssertEqual(school.session?.refresh, "rotated-refresh")
+        XCTAssertNil(school.codeDestination)
+        XCTAssertTrue(school.eligible)
+        let emails = await worker.codeEmails, codes = await worker.receivedCodes
+        XCTAssertEqual(emails, ["student@st.spec.ed.jp", "student@st.spec.ed.jp"])
+        XCTAssertEqual(codes, ["123456", "012345"])
+        school.signOut()
+        XCTAssertTrue(saved.compactMap { $0 }.isEmpty)
+        XCTAssertNil(school.session)
+    }
+
+    func testRememberedCodeSessionRestoresAndLogOutClearsKeychain() async {
+        var stored: SchoolSession?
+        let (school, _) = setup(save: { stored = $0 })
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        school.cancelCode()
+        await school.verifyCode("012345", remember: true)
+        XCTAssertNil(stored)
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        await school.verifyCode("012345", remember: true)
+        XCTAssertEqual(stored?.refresh, "rotated-refresh")
+        let (restored, _) = setup(load: { stored }, save: { stored = $0 })
+        await restored.restore()
+        XCTAssertTrue(restored.eligible)
+        restored.signOut()
+        XCTAssertNil(stored)
+        XCTAssertNil(restored.session)
+    }
+
+    func testSchoolProviderSelectionPersistsSeparatelyFromSharingAndModelSettings() async {
+        let (school, worker) = setup()
+        await worker.configureAccount("personal")
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        XCTAssertFalse(school.useSchool)
+        XCTAssertEqual(school.profile?.default_model, "model-a")
+        XCTAssertEqual(school.profile?.default_effort, "auto")
+        await school.selectSchool(true)
+        let persisted = await worker.provider
+        XCTAssertEqual(persisted, "school")
+        XCTAssertNil(school.profile?.settings.school)
+        await worker.configureAccount("personal")
+        school.setDraft("質問", "A01-001")
+        school.send("A01-001", context: "問題")
+        for _ in 0..<300 where school.answeringProblem != nil { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(school.turns("A01-001").last?.state, .complete)
+        await school.reloadProfile()
+        XCTAssertFalse(school.useSchool)
+        await worker.configureAccount("school", eligible: false)
+        await school.reloadProfile()
+        await school.selectSchool(true)
+        XCTAssertFalse(school.useSchool)
+    }
+
+    func testStudentDefaultAndRegistrationRequiresAcknowledgement() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        XCTAssertTrue(school.useSchool)
+        XCTAssertEqual(school.setupSource, .school)
+        XCTAssertFalse(school.canShare(.school))
+        let serial = "A01-001"
+        school.setDraft("どうして？", serial)
+        school.send(serial, context: "本文")
+        for _ in 0..<300 where school.answeringProblem != nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(school.turns(serial).last?.answer, "学校の回答")
+        let initialSources = await worker.candidates
+        XCTAssertEqual(initialSources, [])
+        await school.saveMode(.auto, for: .school)
+        XCTAssertNil(school.setupSource)
+        school.setDraft("もう一つ", serial)
+        school.send(serial, context: "本文")
+        for _ in 0..<300 where school.publicRevision == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        let sources = await worker.candidates
+        XCTAssertEqual(sources, ["school"])
+        school.signOut()
+        XCTAssertTrue(school.turns(serial).isEmpty)
+        XCTAssertFalse(school.useSchool)
+        XCTAssertFalse(school.canShare(.school))
+    }
+
+    private func completedTurn() -> ChatTurn {
+        var turn = ChatTurn(question: "個人の質問")
+        turn.answer = "個人の回答"
+        turn.state = .complete
+        return turn
+    }
+
+    func testPersonalAutoAndReviewUseIndependentConfirmedSettings() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.off, for: .school)
+        await school.selectSchool(false)
+        XCTAssertEqual(school.setupSource, .personal)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        for mode in [SharingMode.review, .auto] {
+            await school.saveMode(mode, for: .personal)
+            XCTAssertEqual(school.profile?.settings.school, .off)
+            let turn = completedTurn()
+            let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+            completion(turn)
+            for _ in 0..<300 {
+                if case .pending = school.sharing[turn.id] { break }
+                if case .published = school.sharing[turn.id] { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if mode == .review {
+                guard case let .pending(item) = school.sharing[turn.id] else { return XCTFail("全文の承認を待機") }
+                try await school.decide(item, action: "approve", turn: turn.id)
+            } else {
+                guard case .published = school.sharing[turn.id] else { return XCTFail("自動登録") }
+            }
+        }
+        let approvals = await worker.approvalCount
+        XCTAssertEqual(approvals, 1)
+        await school.saveMode(.off, for: .personal)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        let sources = await worker.candidates
+        XCTAssertEqual(sources, ["personal", "personal"])
+    }
+
+    func testPersonalConsentNotInheritedOrRetroactivelyAppliedAcrossDevices() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.auto, for: .school)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        await school.saveMode(.review, for: .personal)
+        let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+        await worker.setPersonalMode("off")
+        await worker.setPersonalMode("auto")
+        let turn = completedTurn()
+        completion(turn)
+        for _ in 0..<300 {
+            if case .some(.none) = school.sharing[turn.id] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard case .some(.none) = school.sharing[turn.id] else { return XCTFail("古い承認のやり取りを送らない") }
+        XCTAssertEqual(school.profile?.settings.personal, .auto)
+        let sources = await worker.candidates
+        XCTAssertTrue(sources.isEmpty)
+        XCTAssertTrue(school.canShare(.school))
+    }
+
+    func testOlderWorkerCannotChangeSchoolPreferencesWhenSettingPersonalMode() async {
+        let (school, worker) = setup()
+        await worker.useLegacyWorker()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.review, for: .school)
+        await school.saveMode(.auto, for: .personal)
+        XCTAssertEqual(school.profile?.settings.supportsPersonal, false)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        let original = await worker.mode
+        XCTAssertEqual(original, "review")
+    }
+
+    func testApprovalAnnouncementReflectsPublicationOnServer() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        let turn = UUID()
+        let item = StudyQA(id: "Q1", question: "疑問", answer: "回答", source: "shared", mine: true, can_withdraw: true)
+        await worker.simulateDecision("none")
+        let prevented = try await school.decide(item, action: "approve", turn: turn)
+        XCTAssertEqual(prevented.announcement, "このQ&Aは公開されていません。")
+        guard case .some(.none) = school.sharing[turn] else { return XCTFail("公開禁止") }
+        await worker.simulateDecision("published")
+        let alreadyShared = try await school.decide(item, action: "dismiss", turn: turn)
+        XCTAssertEqual(alreadyShared.announcement, "このQ&Aは公開されています。")
+        guard case .published = school.sharing[turn] else { return XCTFail("別端末で公開済み") }
+    }
+
+    func testPersonalLoginVaultAndTranscriptFollowASVUser() async throws {
+        XCTAssertEqual(ChatKeychain.accountName(schoolAccount: nil), "connections.v1")
+        XCTAssertNotEqual(ChatKeychain.accountName(schoolAccount: "alice"), ChatKeychain.accountName(schoolAccount: "bob"))
+        let (school, _) = setup()
+        var signedIn = ChatProfile(clientID: "personal-a")
+        signedIn.tokens = OAuthTokens(access: "fixture", refresh: nil, idToken: nil,
+                                      scopes: [OpenAIConnection.sharingScope], expires: .distantFuture)
+        var previous = ChatVault()
+        previous.save(signedIn)
+        previous.save(ChatProfile(clientID: "personal-b"))
+        previous.activeID = signedIn.clientID
+        var vaults = ["connections.v1": previous]
+        let scope = PersonalChatScope(school: school) { owner in
+            let key = ChatKeychain.accountName(schoolAccount: owner)
+            return StudyChat(loadVault: { vaults[key] ?? .init() }, saveVault: { vaults[key] = $0 },
+                             inferenceSession: .shared)
+        }
+        let guest = scope.chat
+        XCTAssertTrue(guest.canAsk)
+        guest.setDraft("個人アカウントでの下書き", for: "A01-001")
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        XCTAssertFalse(scope.chat === guest)
+        XCTAssertFalse(scope.chat.canAsk)
+        XCTAssertTrue(scope.chat.accounts.isEmpty)
+        // Even an old UI callback cannot write to the retired OAuth vault.
+        guest.selectAccount(id: "personal-b")
+        XCTAssertEqual(vaults["connections.v1"]?.activeID, "personal-a")
+        XCTAssertTrue(scope.chat.draft(for: "A01-001").isEmpty)
+        let student = scope.chat
+        student.setDraft("生徒の下書き", for: "A01-001")
+        school.signOut()
+        XCTAssertFalse(scope.chat === student)
+        XCTAssertTrue(scope.chat.canAsk)
+        XCTAssertTrue(scope.chat.draft(for: "A01-001").isEmpty)
+    }
+
+    func testMemberWithDisabledSessionCanReadPublicQA() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await worker.disableMember()
+        let items = try await school.publicQA("A01-001")
+        XCTAssertEqual(items.first?.answer, "短い回答")
+        let bearer = await worker.publicBearer
+        XCTAssertNil(bearer)
+    }
+
+    func testLongSchoolHistoryKeepsRecentCompletePairs() throws {
+        var turns = (0..<70).map { index -> ChatTurn in
+            var turn = ChatTurn(question: "問" + String(index))
+            turn.answer = "答" + String(index)
+            turn.state = .complete
+            return turn
+        }
+        turns.append(ChatTurn(question: "未完了"))
+        let messages = try SchoolAI.chatMessages(turns, question: "最後")
+        XCTAssertEqual(messages.count, 63)
+        XCTAssertEqual(messages.first?["content"], "問39")
+        XCTAssertEqual(messages.last?["content"], "最後")
+        XCTAssertThrowsError(try SchoolAI.chatMessages([], question: String(repeating: "長", count: 60001)))
+    }
+
+    func testGuestReadsQAWithoutToken() async throws {
+        let (school, worker) = setup()
+        let items = try await school.publicQA("A01-001")
+        XCTAssertEqual(items.map(\.question), ["短い質問"])
+        let bearer = await worker.publicBearer
+        XCTAssertNil(bearer)
+    }
+}

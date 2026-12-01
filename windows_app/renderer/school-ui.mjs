@@ -1,0 +1,228 @@
+// Expose a real caret to PC-Talker. Chromium prevents arrow-key navigation in
+// native read-only textareas, so protect these display fields via input events.
+function readingField(document, label, value) {
+  const field = document.createElement('textarea')
+  field.className = 'reading-text'
+  field.rows = 1
+  field.spellcheck = false
+  field.setAttribute('aria-label', label)
+  field.setAttribute('aria-readonly', 'true')
+  field.defaultValue = value
+  field.addEventListener('beforeinput', event => event.preventDefault())
+  field.addEventListener('input', () => {
+    if (field.value === value) return
+    const caret = field.selectionStart
+    field.value = value
+    field.setSelectionRange(caret,caret)
+  })
+  return field
+}
+
+export function displaySharing(document, area, {turn, state, act}) {
+  area.replaceChildren()
+  const sharing = turn.sharing, school = state.school
+  if (turn.state !== 'complete' || !school?.eligible) return
+  const mode = state.provider === 'personal' ? school.personalMode : school.mode
+  const enabled = mode === 'auto' || mode === 'review'
+  function button(label, action, args) {
+    const el = document.createElement('button')
+    el.type = 'button'; el.textContent = label
+    el.addEventListener('click', async () => {
+      for (const control of area.querySelectorAll('button')) control.disabled = true
+      await act(action, {...args, turnId:turn.id})
+      for (const control of area.querySelectorAll('button')) control.disabled = false
+    })
+    area.append(el)
+  }
+  function message(text) {
+    const p = document.createElement('p')
+    p.setAttribute('role','status'); p.textContent = text; area.append(p)
+  }
+  if (sharing?.status === 'published') {
+    message('やさしいQ&Aに登録しました。')
+    if (sharing.item) {
+      const details = document.createElement('details')
+      const summary = document.createElement('summary')
+      summary.textContent = '登録した内容を見る'
+      details.append(summary, readingField(document, '公開した質問', sharing.item.question), readingField(document, '公開した回答', sharing.item.answer))
+      area.append(details)
+    }
+    return
+  }
+  if (sharing?.status === 'withdrawn') { message('取り下げました。'); return }
+  if (!enabled) return
+  if (sharing?.status === 'pending' && sharing.item) {
+    message('公開候補です。以下の質問と回答は登録するとデスクトップ版の全利用者が読めます。')
+    area.append(readingField(document, '公開候補の質問',sharing.item.question),readingField(document, '公開候補の回答',sharing.item.answer))
+    button('この内容で登録する','decideCandidate',{decision:'approve'})
+    button('見送る','decideCandidate',{decision:'dismiss'})
+    return
+  }
+  if (sharing?.status === 'working') { message('やさしいQ&Aの候補を作成しています。'); return }
+  if (sharing?.status === 'error') {
+    message(sharing.message)
+    if (state.provider === 'personal') button('Q&A候補の作成を再試行','retryPersonalCandidate',{})
+  }
+  if (sharing?.status === 'none') {
+    if (state.provider === 'personal') message('この回答からの登録はありません。')
+    return
+  }
+}
+
+export function mountSchool(window, invoke, receive) {
+  const doc = window.document, get = id => doc.getElementById(id)
+  if (!get('sharing-dialog')) return null
+  const dialog = get('sharing-dialog'), publicQA = get('public-qa')
+  let info = {}, provider = 'school', selectedSource = 'school', problem = '', revision = 0, submitted = false, wasUser = ''
+  const prompted = new Set()
+  const errorText = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+  function present(source = provider) {
+    if (!info.eligible || dialog.open || (source === 'personal' && !info.personalSettingsAvailable)) return
+    const personal = source === 'personal', name = personal ? '個人のChatGPT' : '学校のAI'
+    selectedSource = source
+    prompted.add(source)
+    get('sharing-title').textContent = name + 'のやさしいQ&A登録'
+    get('sharing-label').textContent = name + 'で質問したときの登録方法'
+    get('sharing-disclosure').textContent = personal
+      ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
+      : '設定後の学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。'
+    get('sharing-mode').value = (personal ? info.personalMode : info.mode) || 'auto'
+    get('sharing-status').textContent = ''
+    dialog.showModal()
+    get('sharing-mode').focus()
+  }
+  async function action(name, args, report = 'school-status') {
+    try { receive(await invoke(name,args)); return true }
+    catch (error) { get(report).textContent = errorText(error); return false }
+  }
+  function showState(state) {
+    const wasVerified = info.verified
+    info = state.school || {}
+    provider = state.provider || 'school'
+    const picker = get('school-provider'), schoolOption = picker.options[0]
+    schoolOption.disabled = !info.eligible
+    schoolOption.hidden = !info.eligible
+    picker.value = info.eligible ? provider : 'personal'
+    picker.disabled = !info.eligible || !!state.busy
+    get('school-signin').hidden = !!info.connected
+    get('school-connected').hidden = !info.connected
+    get('school-identity').textContent = info.email || ''
+    get('school-status').textContent = info.status || ''
+    get('school-sharing-open').disabled = !info.eligible
+    get('personal-sharing-open').disabled = !info.eligible || !info.personalSettingsAvailable
+    get('school-signout').disabled = state.busy
+    for (const control of get('school-signin').querySelectorAll('input,button')) control.disabled = !!state.busy
+    if (info.connected) {
+      get('school-email').value = ''
+      get('school-code').value = ''
+      get('school-password').value = ''
+      get('school-remember').checked = false
+      get('school-password-options').open = false
+    }
+    showCodeForm()
+    if (wasUser !== info.userId) {
+      prompted.clear()
+      if (dialog.open) dialog.close()
+      wasUser = info.userId
+      if (publicQA.open) void refreshItems()
+    } else if (wasVerified !== info.verified && publicQA.open) void refreshItems()
+    if ((provider === 'personal' ? info.personalMode : info.mode) == null && !prompted.has(provider)) present(provider)
+  }
+  async function refreshItems() {
+    const version = ++revision, serial = problem
+    const parent = get('qa-items')
+    parent.replaceChildren()
+    if (!serial || !publicQA.open) return
+    get('qa-status').textContent = 'やさしいQ&Aを読み込み中…'
+    try {
+      const items = await invoke('publicQA',{problemId:serial})
+      if (revision !== version || !publicQA.open) return
+      get('qa-status').textContent = items.length ? items.length + '件' : 'この問題のやさしいQ&Aはまだありません。'
+      for (const [i,item] of items.entries()) {
+        const article = doc.createElement('article'), title = doc.createElement('h3')
+        title.textContent = 'Q&A ' + (i + 1)
+        article.append(title,readingField(doc,'質問 ' + (i+1),item.question),readingField(doc,'回答 ' + (i+1),item.answer))
+        if (item.can_withdraw || item.mine) {
+          const undo = doc.createElement('button')
+          undo.textContent = 'このQ&Aを取り下げる'
+          undo.addEventListener('click', async () => {
+            if (!window.confirm('このQ&Aを全利用者の一覧から取り下げますか？')) return
+            undo.disabled = true
+            if (!await action('withdrawQA',{id:item.id,problemId:serial},'qa-status')) undo.disabled = false
+          })
+          article.append(undo)
+        }
+        parent.append(article)
+      }
+    } catch (error) { if (revision === version) get('qa-status').textContent = errorText(error) }
+  }
+  publicQA.addEventListener('toggle',refreshItems)
+  get('qa-refresh').addEventListener('click',refreshItems)
+  window.addEventListener('asv:problem',event => {
+    const serial = event.detail?.question?.serial || ''
+    if (problem === serial) return
+    problem = serial; ++revision
+    get('qa-items').replaceChildren()
+    get('qa-status').textContent = ''
+    if (publicQA.open) void refreshItems()
+  })
+  window.addEventListener('asv:qa-changed',event => {
+    if (event.detail === problem && publicQA.open) void refreshItems()
+  })
+  function showCodeForm() {
+    const email = get('school-email').value.trim().toLowerCase()
+    const waiting = !!info.otpEmail && info.otpEmail === email && !info.connected
+    get('school-code-form').hidden = !waiting
+    if (!waiting) get('school-code').value = ''
+    get('school-code-destination').textContent = waiting ? email + ' に送信した最新のコードを入力してください。' : ''
+    get('school-code-send').textContent = waiting ? '確認コードを再送する' : '確認コードをメールで受け取る'
+  }
+  get('school-email').addEventListener('input',showCodeForm)
+  get('school-code-request').addEventListener('submit',async event => {
+    event.preventDefault()
+    get('school-code').value = ''
+    if (await action('schoolSendCode',{email:get('school-email').value}) && !get('school-code-form').hidden) get('school-code').focus()
+  })
+  get('school-code-form').addEventListener('submit',async event => {
+    event.preventDefault()
+    const field = get('school-code'), code = field.value
+    field.value = ''
+    const ok = await action('schoolVerifyCode',{email:get('school-email').value,code,remember:get('school-remember').checked})
+    if (!ok && !get('school-code-form').hidden) field.focus()
+  })
+  get('school-password-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    if (!get('school-email').reportValidity()) return
+    const field = get('school-password'), password = field.value
+    field.value = ''
+    await action('schoolLogin',{email:get('school-email').value,password,remember:get('school-remember').checked})
+  })
+  get('school-provider').addEventListener('change', async event => {
+    if (!await action('provider',{id:event.target.value})) get('school-provider').value = provider
+  })
+  get('settings-open').addEventListener('click',() => { if (info.connected) void action('schoolRefresh',{}) })
+  get('school-sharing-open').onclick = () => present('school')
+  get('personal-sharing-open').onclick = () => present('personal')
+  get('school-signout').onclick = () => action('schoolLogout',{})
+  get('school-verify').onclick = () => action('schoolRefresh',{})
+  get('sharing-save').onclick = async () => {
+    if (submitted) return
+    submitted = true; get('sharing-save').disabled = true
+    try { if (await action('schoolSettings',{source:selectedSource,mode:get('sharing-mode').value},'sharing-status')) dialog.close() }
+    finally { submitted = false; get('sharing-save').disabled = false }
+  }
+  get('sharing-close').onclick = () => dialog.close()
+  return {
+    showState, present,
+    openSettings() {
+      if (!get('settings').open) get('settings-open').click()
+      const focus = info.connected ? get(provider === 'personal' ? 'personal-sharing-open' : 'school-sharing-open') : get('school-email')
+      const target = focus.disabled ? get('school-verify') : focus
+      target.focus()
+    },
+    async initialize() {
+      await action('state',{})
+      if (info.connected) await action('schoolRefresh',{})
+    }
+  }
+}

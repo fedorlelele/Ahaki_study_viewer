@@ -1,5 +1,52 @@
 # Cloudflare Workers 管理API / Gemini中継
 
+## デスクトップ版の学校AIを有効にする
+
+1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、続いて `workers/sql/desktop_ai_usage_report.sql` を適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
+2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
+3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。下記のメール配信設定を確認し、利用者が確認コードを学校メールで受け取れるようにする。
+4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」を開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
+5. ASV専用プロジェクトの月額上限を後日 **60 USD** にする。OpenAIのプロジェクト設定の「Limits」で金額を指定し、上限到達時の停止を有効にする。両OSの学校チャット、学校AIと個人ChatGPTからのQ&A候補作成が同じ枠を使用する。上限反映の時間差で少額超過する場合がある。[OpenAIの支出上限](https://developers.openai.com/api/docs/guides/spend-limits)
+
+### 学校の利用資格
+
+Supabase Authが確認したメールアドレスのドメインが `st.spec.ed.jp` と完全一致し、アカウントが有効なら、ASV上の役割を問わず自動承認する。生徒名簿の登録は不要。以前の名簿に行を追加・削除しても利用資格には影響しない。個別に利用を停止する場合は、既存のASVアカウント停止機能を使う。
+
+「学校のAI」「個人のChatGPT」のQ&A設定はアカウントごとにそれぞれ保存する。更新時は先に最新版の `desktop_ai.sql`、次にWorker、最後にデスクトップアプリを反映する。既存の学校用設定は引き継ぎ、個人用は本人が初めて設定を確定した後の新しいやり取りから有効になる。
+
+### 学校メールの確認コード
+
+学校メールのログインには既存のSupabase Authを使用する。初回登録と登録済みのログインを扱うため、Authのメールプロバイダーで新規登録・メール確認を有効にし、OTPの桁数を6桁に設定する。学生宛てに送信できるカスタムSMTPまたは既存のSend Email Hookを使用する。Supabaseの標準メール配信ではプロジェクトチーム以外の宛先に送れない。[メールによるパスワードレス認証](https://supabase.com/docs/guides/auth/auth-email-passwordless)・[本番メールの設定](https://supabase.com/docs/guides/auth/auth-smtp)
+
+Authのメールテンプレート **Confirm signup** と **Magic link or OTP** の両方で、既存のリンクや文面を残し、以下を本文に追加する。メールフックから独自の本文を送っている場合は、同じ目的のメッセージにコードを含める。Web版の登録確認、デスクトップ版での初回ログインと2回目以降のログインを導入時に確認する。[メールテンプレート](https://supabase.com/docs/guides/auth/auth-email-templates)
+
+```html
+<p>ASVデスクトップアプリでログインするときは、次の確認コードをアプリに入力してください。</p>
+<p>確認コード　<strong>{{ .Token }}</strong></p>
+```
+
+「質問に使うAI」と「やさしいQ&Aへの登録方法」は利用者ごとの設定。前者は学校のAIと個人のChatGPTのどちらに質問するかを選ぶ。後者は各AIについて、本人が「自動登録」「その都度承認」「登録しない」のいずれかを確定するまで未設定として扱う。
+
+### 学校のモデルとエフォート
+
+学校のAIの回答には、Workerが決めたモデルとエフォートを使用する。初期値は `gpt-5.4-mini` と `auto`。デスクトップ版には使用中の値を表示する。管理者が変更する場合は、`DESKTOP_AI_MODELS` の先頭に使うモデルと100万トークンあたりの米ドル単価を指定し、`DESKTOP_AI_DEFAULT_EFFORT` にそのモデルが対応するエフォートを指定する。利用者の端末から別の値が送られても、学校APIのリクエストにはWorkerの値が適用される。個人のChatGPTのモデル・エフォートは利用者本人が選ぶ。
+
+```json
+[{"id":"gpt-5.4-mini","efforts":["auto","low","medium","high"],"input_usd":0.75,"cached_usd":0.075,"output_usd":4.5}]
+```
+
+### 利用状況と掲載の管理
+
+ASV Webの「管理画面を開く」→「デスクトップAIの利用状況」で、管理者本人が期間を指定して集計できる。各行には利用者のメールアドレス、学校のAIで完了した質問数、Q&A候補の作成数、入力・出力トークン数、学校負担の概算額を表示する。Q&A候補の作成数には個人のChatGPTから学校のAIで作成した分も含む。質問・回答の本文はレポートに含めない。
+
+同じ集計は次のSQLでも取得できる。両端の日付を含み、対象期間はUTC。利用人数は期間内に学校APIの処理を完了した人数、質問数は学校チャットで完了した回答数。候補作成は別に数える。入力トークンにはキャッシュ済み入力が含まれる。費用は設定モデルの単価を使った推計で、請求の確定額はASV専用プロジェクトの利用明細で確認する。
+
+```sql
+select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026-12-31'));
+```
+
+同じ集計はASV管理者の認証付き `GET /admin/desktop_ai_usage?from=2026-12-01&to=2026-12-31` からも取得できる。日付を省略すると当月の初日から当日まで。公開済みQ&Aは、掲載者本人またはASV管理者が認証付き `POST /desktop-ai/decision` に `{"id":"対象Q&AのUUID","action":"withdraw"}` を送ると取り下げられる。
+
 ## 役割
 - `/admin/*` : 管理API（権限管理・監査ログ）
 - `/ai/*` : Gemini API中継
