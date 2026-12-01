@@ -112,7 +112,7 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     async profile() {
       const profile = await request('/session')
       if (profile.user_id !== session?.userId || typeof profile.eligible !== 'boolean') throw new Error('ASVアカウントを確認できません。')
-      if (profile.mode != null && !modes.has(profile.mode)) throw new Error('学校の登録設定を取得できません。')
+      if ([profile.mode,profile.personal_mode].some(value => value != null && !modes.has(value))) throw new Error('学校の登録設定を取得できません。')
       return profile
     },
     remember(prefs) {

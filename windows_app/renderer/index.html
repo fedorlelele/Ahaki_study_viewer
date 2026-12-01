@@ -122,7 +122,7 @@
       </section>
       <section aria-labelledby="school-title">
         <h3 id="school-title">AI質問</h3>
-        <p>本校の生徒は学校のASVアカウントでログインすると、学校のAIを利用できます。</p>
+        <p>確認済みの @st.spec.ed.jp メールアドレスのASVアカウントでログインすると、学校のAIを利用できます。</p>
         <form id="school-signin">
           <label class="setting-line">学校のメールアドレス<input type="email" id="school-email" required autocomplete="username"></label>
           <label class="setting-line">ASVのパスワード<input type="password" id="school-password" required autocomplete="current-password"></label>
@@ -130,7 +130,8 @@
         </form>
         <div id="school-connected" hidden>
           <p id="school-identity"></p>
-          <button id="school-sharing-open" type="button">やさしいQ&amp;Aへの登録方法</button>
+          <button id="school-sharing-open" type="button">学校のAIのQ&amp;A登録方法</button>
+          <button id="personal-sharing-open" type="button">個人のChatGPTのQ&amp;A登録方法</button>
           <button id="school-verify" type="button">学校アカウントの状態を再確認</button>
           <button id="school-signout" type="button">学校アカウントからログアウト</button>
         </div>
@@ -156,11 +157,12 @@
   <dialog id="sharing-dialog" aria-labelledby="sharing-title" aria-describedby="sharing-explanation">
     <div class="dialog-header"><h2 id="sharing-title">やさしいQ&amp;Aへの登録</h2></div>
     <div class="settings-panels">
-      <p id="sharing-explanation">学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。登録されたQ&amp;Aは、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
-      <label class="setting-line">学校のAIでの登録方法<select id="sharing-mode">
+      <p id="sharing-explanation">登録されたQ&amp;Aは、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
+      <p id="sharing-disclosure"></p>
+      <label class="setting-line"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
         <option value="auto">自動登録</option><option value="review">その都度ユーザーが承認</option><option value="off">登録しない</option>
       </select></label>
-      <p>個人のChatGPTでは、候補の作成を選び、表示された内容を承認したものだけ登録します。「登録しない」では候補を作りません。</p>
+      <p>「自動登録」は学習に役立つQ&amp;Aをそのまま公開します。「その都度ユーザーが承認」は候補の全文を確認してから公開します。「登録しない」では候補を作成しません。</p>
       <button type="button" id="sharing-save">この設定で使う</button>
       <button type="button" id="sharing-close">閉じる</button>
       <p id="sharing-status" role="status"></p>

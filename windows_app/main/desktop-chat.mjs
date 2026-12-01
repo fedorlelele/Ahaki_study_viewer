@@ -17,8 +17,8 @@ export function createDesktopChat(options) {
   const makePersonal = options.makePersonal ?? createChatService
   let personal, personalState = blank, profile = null, route = school.saved?.route || 'school'
   let operation = null, authBusy = false, syncing = null, closed = false, status = school.loadError || ''
-  let generation = 0, settingVersion = 0, modelChoice = null, effortChoice, outgoingContext
-  const histories = new Map(), annotations = new Map(), contexts = new Map()
+  let generation = 0, settingVersion = 0, modelChoice = null, effortChoice, outgoingOrigin
+  const histories = new Map(), annotations = new Map(), personalOrigins = new Map()
 
   function scope() { return school.saved?.userId || '' }
   function identity() { return schoolRoute() ? 'school:' + scope() : personalState.activeAccountId }
@@ -31,27 +31,34 @@ export function createDesktopChat(options) {
       activeAccountId:identity(), signedIn:profile?.eligible === true, canAsk:profile?.eligible === true, busy:!!operation, answeringProblemId:operation?.problemId || null} : personalState
     return {...base, busy:!!base.busy || authBusy, provider:schoolRoute() ? 'school' : 'personal',
       school:{connected:!!scope(), verified:!!profile, eligible:profile?.eligible === true, email:profile?.email || school.saved?.email || '', userId:scope(),
-        mode:profile?.mode ?? null, busy:authBusy, status},
+        mode:profile?.mode ?? null, personalMode:profile?.personal_mode ?? null,
+        personalSettingsAvailable:!!profile && Object.hasOwn(profile, 'personal_revision') && Object.hasOwn(profile, 'personal_mode'), busy:authBusy, status},
       threadScope:JSON.stringify([scope(),schoolRoute() ? 'school' : 'personal', identity()]),
       status:schoolRoute() ? status : base.status}
   }
   function notify() { if (!closed) emit({type:'state', state:state()}) }
-  function decorate(turn) { return {...turn, canCreateCandidate:contexts.has(turn.id), sharing:annotations.get(turn.id) || null} }
+  function decorate(turn) { return {...turn, sharing:annotations.get(turn.id) || null} }
   function emitTurn(accountId, problemId, turn) {
     if (!closed) emit({type:'turn', accountId, problemId, turn:decorate(turn)})
   }
   function startPersonal() {
     personal?.close()
     const current = ++generation
-    histories.clear(); annotations.clear(); contexts.clear()
+    histories.clear(); annotations.clear(); personalOrigins.clear()
     const folder = scope() ? join(userData,'students',createHash('sha256').update(scope()).digest('hex')) : userData
     personalState = blank
     personal = makePersonal({...options, userData:folder, emit(event) {
       if (generation !== current || closed) return
       if (event.type === 'state') { personalState = event.state; notify() }
       else if (!schoolRoute()) {
-        if (outgoingContext && !event.turn.answer && !contexts.has(event.turn.id) && event.turn.state === 'receiving' && sharingEnabled()) contexts.set(event.turn.id,outgoingContext)
+        if (event.turn.state === 'receiving' && !event.turn.answer && outgoingOrigin) {
+          personalOrigins.set(event.turn.id, outgoingOrigin)
+        }
         emitTurn(event.accountId, event.problemId, event.turn)
+        const origin = personalOrigins.get(event.turn.id)
+        if (origin && event.turn.state === 'complete') {
+          void candidate(event.turn, event.problemId, origin.context, 'personal', origin.revision)
+        } else if (event.turn.state === 'interrupted') personalOrigins.delete(event.turn.id)
       }
     }})
   }
@@ -62,11 +69,8 @@ export function createDesktopChat(options) {
     const current = generation, version = settingVersion
     const work = school.profile().then(data => {
       if (generation !== current || version !== settingVersion) return
-      profile = data; status = profile.eligible ? '' : 'このASVアカウントでの質問には、個人のChatGPTを利用してください。'
-      if (profile.mode === 'off' || profile.mode == null) {
-        contexts.clear()
-        for (const [id, entry] of annotations) if (entry.status === 'pending') annotations.set(id, {status:'none'})
-      }
+      applyProfile(data)
+      status = profile.eligible ? '' : 'このASVアカウントでの質問には、個人のChatGPTを利用してください。'
     }).catch(error => { if (generation === current) { profile = null; status = error.message } })
       .finally(() => { if (syncing === work) syncing = null; notify() })
     syncing = work
@@ -81,21 +85,43 @@ export function createDesktopChat(options) {
     if (personalState.busy || authBusy || operation) throw new Error('実行中の操作が終わるか、中止してから切り替えてください。')
   }
   function requireSchool() { if (!profile?.eligible || !scope()) throw new Error('学校アカウントを確認してください。') }
-  const sharingEnabled = () => profile?.mode === 'auto' || profile?.mode === 'review'
+  function sharingEnabled(source) {
+    const mode = source === 'school' ? profile?.mode : profile?.personal_mode
+    return profile?.eligible && (mode === 'auto' || mode === 'review')
+  }
+  function applyProfile(data) {
+    profile = data
+    for (const [id, origin] of personalOrigins) {
+      if (!sharingEnabled('personal') || origin.revision !== data.personal_revision) personalOrigins.delete(id)
+    }
+    for (const [id, entry] of annotations) {
+      if (entry.status === 'pending' && !sharingEnabled(entry.source)) annotations.set(id,{status:'none',source:entry.source})
+    }
+  }
 
-  async function candidate(turn, serial, context, source, receipt) {
-    if (!sharingEnabled() || annotations.has(turn.id)) return
+  async function candidate(turn, serial, context, source, proof) {
+    if (!sharingEnabled(source) || annotations.has(turn.id)) return
     const current = generation, accountId = source === 'school' ? 'school:' + scope() : identity()
     const update = entry => {
       if (generation !== current || closed) return
-      annotations.set(turn.id, entry)
+      annotations.set(turn.id, {...entry,source})
       if (identity() === accountId) emitTurn(accountId, serial, turn)
     }
     update({status:'working'})
     try {
+      if (source === 'personal') {
+        // Check the remote setting before a private ChatGPT turn leaves this device.
+        await refresh()
+        if (current !== generation || closed) return
+        if (!profile) throw new Error('個人のChatGPTの登録設定を確認できませんでした。')
+        if (!sharingEnabled(source) || profile.personal_revision !== proof || !personalOrigins.has(turn.id)) {
+          update({status:'none'}); return
+        }
+      }
       const result = await school.request('/candidate', {body:{serial, context, prompt:turn.question, answer:turn.answer,
-        turn_id:turn.id, source, ...(source === 'personal' ? {personal_opt_in:true} : {receipt})}})
-      if (result.status === 'pending' && !sharingEnabled()) update({status:'none'})
+        turn_id:turn.id, source, ...(source === 'personal' ? {personal_revision:proof} : {receipt:proof})}})
+      if (current === generation) personalOrigins.delete(turn.id)
+      if (result.status === 'pending' && !sharingEnabled(source)) update({status:'none'})
       else update(result)
       if (result.status === 'published' && !closed) emit({type:'qaChanged', problemId:serial})
     } catch (error) { update({status:'error', message:error.message}) }
@@ -116,7 +142,7 @@ export function createDesktopChat(options) {
     const turn = {id:randomUUID(), question:prompt, answer:'', state:'receiving'}
     history.push(turn)
     const controller = new AbortController(), accountId = identity(), before = state()
-    const permitted = sharingEnabled()
+    const permitted = sharingEnabled('school')
     operation = {controller, problemId:serial}
     status = ''
     emitTurn(accountId, serial, turn); notify()
@@ -166,20 +192,19 @@ export function createDesktopChat(options) {
         checkIdle()
         if (!['school','personal'].includes(payload.id) || (payload.id === 'school' && !profile?.eligible)) throw new Error('利用するAIを確認してください。')
         route = payload.id; if (scope()) rememberSelection()
-        if (schoolRoute()) await refresh()
+        if (scope()) await refresh()
         break
       case 'schoolSettings': {
         requireSchool()
-        if (!choose.has(payload.mode)) throw new Error('登録方法を選んでください。')
+        const source = payload.source || 'school'
+        if (!['school','personal'].includes(source) || !choose.has(payload.mode)) throw new Error('登録方法を選んでください。')
+        if (source === 'personal' && !state().school.personalSettingsAvailable) throw new Error('個人のChatGPTの登録設定を取得できません。')
         const current = generation
-        const result = await school.request('/settings', {body:{mode:payload.mode}})
+        const body = source === 'personal' ? {source,personal_mode:payload.mode} : {source,mode:payload.mode}
+        const result = await school.request('/settings', {body})
         if (current === generation && profile) {
           ++settingVersion
-          profile = {...profile, mode:result.mode}
-          if (result.mode === 'off') {
-            contexts.clear()
-            for (const [id, entry] of annotations) if (entry.status === 'pending') annotations.set(id,{status:'none'})
-          }
+          applyProfile({...profile,...result})
         }
         notify()
         break
@@ -205,19 +230,20 @@ export function createDesktopChat(options) {
         emit({type:'qaChanged', problemId:payload.problemId})
         break
       }
-      case 'personalCandidate': case 'decideCandidate': {
+      case 'retryPersonalCandidate': case 'decideCandidate': {
         requireSchool()
-        if (!sharingEnabled()) throw new Error('やさしいQ&Aへの登録を設定で有効にしてください。')
         const serial = required(payload.problemId), current = generation, accountId = identity()
         const source = schoolRoute() ? 'school' : 'personal'
+        if (!sharingEnabled(source)) throw new Error('やさしいQ&Aへの登録を設定で有効にしてください。')
         const turns = schoolRoute() ? thread(serial) : await personal.handle('history',{problemId:serial})
         if (current !== generation || accountId !== identity()) throw new Error('アカウントが切り替わりました。')
         const turn = turns.find(t => t.id === payload.turnId && t.state === 'complete')
         if (!turn) throw new Error('現在表示中の回答を選んでください。')
-        if (action === 'personalCandidate') {
-          if (source !== 'personal' || !contexts.has(turn.id)) throw new Error('この会話からは候補を作れません。')
-          if (annotations.get(turn.id)?.status === 'error') annotations.delete(turn.id)
-          await candidate(turn,serial,contexts.get(turn.id),'personal')
+        if (action === 'retryPersonalCandidate') {
+          const origin = personalOrigins.get(turn.id)
+          if (source !== 'personal' || !origin || annotations.get(turn.id)?.status !== 'error') throw new Error('この候補を再試行できません。')
+          annotations.delete(turn.id)
+          await candidate(turn,serial,origin.context,'personal',origin.revision)
         } else {
           const entry = annotations.get(turn.id)
           if (entry?.status !== 'pending' || !['dismiss','approve'].includes(payload.decision)) throw new Error('登録待ちの候補を選んでください。')
@@ -247,12 +273,13 @@ export function createDesktopChat(options) {
         else {
           if (authBusy) throw new Error('認証中です。')
           const current = generation
-          // A personal turn can be proposed only if sharing was enabled when it was sent.
-          if (action === 'send') outgoingContext = payload.context
+          if (action === 'send' && sharingEnabled('personal') && profile.personal_revision) {
+            outgoingOrigin = {context:payload.context, revision:profile.personal_revision}
+          }
           try {
             const next = await personal.handle(action,payload)
             if (current === generation) personalState = next
-          } finally { if (action === 'send') outgoingContext = null }
+          } finally { if (action === 'send') outgoingOrigin = null }
         }
       }
     }

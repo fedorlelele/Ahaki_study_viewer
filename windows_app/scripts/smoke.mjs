@@ -74,21 +74,21 @@ async function checkDesktopSharing(session, page) {
   const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
   await session.evaluate(({BrowserWindow}, original) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const school = {connected:true, verified:true, eligible:true, userId:'demo',email:'demo@example.test',mode:null};
+    const school = {connected:true, verified:true, eligible:true, userId:'demo',email:'demo@example.test',mode:null,personalMode:null,personalSettingsAvailable:true};
     const state = {...original, provider:'school', signedIn:true, canAsk:true, activeAccountId:'school:demo',
       threadScope:'school:demo', school};
     const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
-    const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答',canCreateCandidate:true};
+    const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
     globalThis.asvSmokePublication = [];
     const updateTurn = () => contents.send('chat:changed',{type:'turn',accountId:state.activeAccountId,problemId:'A01-001',turn});
     contents.ipc.handle('chat:request',(_e,name,payload) => {
-      if (name === 'schoolSettings') school.mode = payload.mode;
+      if (name === 'schoolSettings') school[payload.source === 'personal' ? 'personalMode' : 'mode'] = payload.mode;
       if (name === 'provider') {
         state.provider = payload.id; state.activeAccountId = 'personal:demo'; state.threadScope = 'personal:demo';
       }
-      if (name === 'history') return state.provider === 'personal' ? [turn] : [];
-      if (name === 'personalCandidate') {
-        globalThis.asvSmokePublication.push(name);
+      if (name === 'history') return turn.sharing && state.provider === 'personal' ? [turn] : [];
+      if (name === 'send' && state.provider === 'personal' && school.personalMode === 'review') {
+        globalThis.asvSmokePublication.push('candidate');
         turn.sharing = {status:'pending',item}; updateTurn();
       }
       if (name === 'decideCandidate') {
@@ -107,17 +107,24 @@ async function checkDesktopSharing(session, page) {
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
     await page.locator('#chat-provider').selectOption('personal');
-    await page.getByRole('button',{name:'この質問と回答を学校のAIに送り、共有候補を作る'}).press('Enter');
+    await page.locator('#sharing-dialog[open]').waitFor();
+    assert.match(await page.locator('#sharing-title').innerText(),/個人のChatGPT/);
+    assert.match(await page.locator('#sharing-disclosure').innerText(),/学校のAIに送/);
+    await page.locator('#sharing-mode').selectOption('review');
+    await page.locator('#sharing-save').press('Enter');
+    await page.locator('#sharing-dialog').waitFor({state:'hidden'});
+    await page.locator('#chat-prompt').fill('元の質問');
+    await page.locator('#chat-prompt').press('Enter');
     const field = page.getByRole('textbox',{name:'公開候補の質問',exact:true});
     assert.equal(await field.inputValue(),'共有する質問ですか？');
     await field.focus();
     await field.press('Home');
     await field.press('ArrowRight');
     assert.equal(await field.evaluate(el => el.selectionStart),1);
-    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['personalCandidate']);
+    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate']);
     await page.getByRole('button',{name:'この内容で登録する'}).press('Enter');
     await page.getByText('やさしいQ&Aに登録しました。',{exact:true}).waitFor();
-    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['personalCandidate','approve']);
+    assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate','approve']);
     const summary = page.locator('#public-qa summary');
     await summary.press('Enter');
     assert.equal(await page.getByRole('textbox',{name:'回答 1',exact:true}).inputValue(),'公開する回答です。');

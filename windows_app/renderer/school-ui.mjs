@@ -22,7 +22,8 @@ export function displaySharing(document, area, {turn, state, act}) {
   area.replaceChildren()
   const sharing = turn.sharing, school = state.school
   if (turn.state !== 'complete' || !school?.eligible) return
-  const enabled = school.mode === 'auto' || school.mode === 'review'
+  const mode = state.provider === 'personal' ? school.personalMode : school.mode
+  const enabled = mode === 'auto' || mode === 'review'
   function button(label, action, args) {
     const el = document.createElement('button')
     el.type = 'button'; el.textContent = label
@@ -58,13 +59,13 @@ export function displaySharing(document, area, {turn, state, act}) {
     return
   }
   if (sharing?.status === 'working') { message('やさしいQ&Aの候補を作成しています。'); return }
-  if (sharing?.status === 'error') message(sharing.message)
+  if (sharing?.status === 'error') {
+    message(sharing.message)
+    if (state.provider === 'personal') button('Q&A候補の作成を再試行','retryPersonalCandidate',{})
+  }
   if (sharing?.status === 'none') {
     if (state.provider === 'personal') message('この回答からの登録はありません。')
     return
-  }
-  if (state.provider === 'personal' && turn.canCreateCandidate) {
-    button('この質問と回答を学校のAIに送り、共有候補を作る','personalCandidate',{})
   }
 }
 
@@ -72,12 +73,20 @@ export function mountSchool(window, invoke, receive) {
   const doc = window.document, get = id => doc.getElementById(id)
   if (!get('sharing-dialog')) return null
   const dialog = get('sharing-dialog'), publicQA = get('public-qa')
-  let info = {}, problem = '', revision = 0, submitted = false, askedUser = null, wasUser = ''
+  let info = {}, provider = 'school', selectedSource = 'school', problem = '', revision = 0, submitted = false, wasUser = ''
+  const prompted = new Set()
   const errorText = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
-  function present() {
-    if (!info.eligible || dialog.open) return
-    askedUser = info.userId
-    get('sharing-mode').value = info.mode || 'auto'
+  function present(source = provider) {
+    if (!info.eligible || dialog.open || (source === 'personal' && !info.personalSettingsAvailable)) return
+    const personal = source === 'personal', name = personal ? '個人のChatGPT' : '学校のAI'
+    selectedSource = source
+    prompted.add(source)
+    get('sharing-title').textContent = name + 'のやさしいQ&A登録'
+    get('sharing-label').textContent = name + 'での登録方法'
+    get('sharing-disclosure').textContent = personal
+      ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
+      : '設定後の学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。'
+    get('sharing-mode').value = (personal ? info.personalMode : info.mode) || 'auto'
     get('sharing-status').textContent = ''
     dialog.showModal()
     get('sharing-mode').focus()
@@ -89,20 +98,22 @@ export function mountSchool(window, invoke, receive) {
   function showState(state) {
     const wasVerified = info.verified
     info = state.school || {}
+    provider = state.provider || 'school'
     get('school-signin').hidden = !!info.connected
     get('school-connected').hidden = !info.connected
     get('school-identity').textContent = info.email || ''
     get('school-status').textContent = info.status || ''
     get('school-sharing-open').disabled = !info.eligible
+    get('personal-sharing-open').disabled = !info.eligible || !info.personalSettingsAvailable
     get('school-signout').disabled = state.busy
     get('school-signin').querySelector('button').disabled = state.busy
     if (wasUser !== info.userId) {
-      askedUser = null
+      prompted.clear()
       if (dialog.open) dialog.close()
       wasUser = info.userId
       if (publicQA.open) void refreshItems()
     } else if (wasVerified !== info.verified && publicQA.open) void refreshItems()
-    if (info.eligible && info.mode == null && askedUser !== info.userId) present()
+    if ((provider === 'personal' ? info.personalMode : info.mode) == null && !prompted.has(provider)) present(provider)
   }
   async function refreshItems() {
     const version = ++revision, serial = problem
@@ -151,13 +162,14 @@ export function mountSchool(window, invoke, receive) {
     field.value = ''
     await action('schoolLogin',{email:get('school-email').value,password})
   })
-  get('school-sharing-open').onclick = present
+  get('school-sharing-open').onclick = () => present('school')
+  get('personal-sharing-open').onclick = () => present('personal')
   get('school-signout').onclick = () => action('schoolLogout',{})
   get('school-verify').onclick = () => action('schoolRefresh',{})
   get('sharing-save').onclick = async () => {
     if (submitted) return
     submitted = true; get('sharing-save').disabled = true
-    try { if (await action('schoolSettings',{mode:get('sharing-mode').value},'sharing-status')) dialog.close() }
+    try { if (await action('schoolSettings',{source:selectedSource,mode:get('sharing-mode').value},'sharing-status')) dialog.close() }
     finally { submitted = false; get('sharing-save').disabled = false }
   }
   get('sharing-close').onclick = () => dialog.close()
@@ -165,7 +177,7 @@ export function mountSchool(window, invoke, receive) {
     showState, present,
     openSettings() {
       if (!get('settings').open) get('settings-open').click()
-      const focus = info.connected ? get('school-sharing-open') : get('school-email')
+      const focus = info.connected ? get(provider === 'personal' ? 'personal-sharing-open' : 'school-sharing-open') : get('school-email')
       const target = focus.disabled ? get('school-verify') : focus
       target.focus()
     },

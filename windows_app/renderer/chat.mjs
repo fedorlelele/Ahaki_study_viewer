@@ -165,7 +165,7 @@ export function mountChat(window, panel, api) {
     get('model-refresh').textContent = next.modelError ? 'モデル一覧を再読み込み' : 'モデル一覧を更新'
     if (expanded) {
       switchThread()
-      if (previous.school?.mode !== next.school?.mode || previous.school?.eligible !== next.school?.eligible) {
+      if (previous.school?.mode !== next.school?.mode || previous.school?.personalMode !== next.school?.personalMode || previous.school?.eligible !== next.school?.eligible) {
         for (const view of views.values()) showTurn(view.turn)
       }
       if (next.canAsk && catalogAccount !== account()) {
