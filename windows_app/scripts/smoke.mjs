@@ -100,7 +100,8 @@ async function checkDesktopSharing(session, page) {
         globalThis.asvSmokePublication.push(payload.decision);
         turn.sharing = {status:'published',item}; updateTurn();
       }
-      if (name === 'publicQA') return [item];
+      if (name === 'publicQA') return payload.collection === 'community'
+        ? [item] : [{id:'existing-1',question:'教材の質問ですか？',answer:'教材の回答です。'}];
       return state;
     });
     contents.send('chat:changed',{type:'state',state});
@@ -144,12 +145,18 @@ async function checkDesktopSharing(session, page) {
     assert.equal(await field.evaluate(el => el.selectionStart),1);
     assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate']);
     await page.getByRole('button',{name:'この内容で登録する'}).press('Enter');
-    await page.getByText('やさしいQ&Aに登録しました。',{exact:true}).waitFor();
+    await page.getByText('みんなのQ&Aに登録しました。',{exact:true}).waitFor();
     assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate','approve']);
-    const summary = page.locator('#public-qa summary');
-    await summary.press('Enter');
-    assert.equal(await page.getByRole('textbox',{name:'回答 1',exact:true}).inputValue(),'公開する回答です。');
-    await summary.press('Enter');
+    for (const [collection,expected] of [['community','公開する回答です。'],['beginner','教材の回答です。']]) {
+      const panel = page.locator('[data-collection="' + collection + '"]');
+      await panel.locator('summary').press('Enter');
+      const answer = panel.getByRole('textbox',{name:'回答 1',exact:true});
+      assert.equal(await answer.inputValue(),expected);
+      await answer.press('Home');
+      await answer.press('ArrowRight');
+      assert.equal(await answer.evaluate(el => el.selectionStart),1);
+      await panel.locator('summary').press('Enter');
+    }
   } finally {
     await session.evaluate(({BrowserWindow}, original) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents;

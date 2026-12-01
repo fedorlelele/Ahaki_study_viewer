@@ -71,7 +71,7 @@
 #chat-provider-row { flex: 1 1 9em; }
 .chat-sharing { margin-block-start: .45em; }
 #chat-panel .reading-text { padding: .2em 0; min-height: 1lh; resize: none; font-size: inherit; }
-#public-qa { margin-block: 1em; }
-#public-qa article { border-block-start: 1px solid var(--line); padding-block: .45em; }
-#public-qa h3 { margin-block: .2em; }
-#public-qa textarea + textarea, .chat-sharing textarea + textarea { margin-block: .3em .6em; }
+.public-qa { margin-block: 1em; }
+.public-qa article { border-block-start: 1px solid var(--line); padding-block: .45em; }
+.public-qa h3 { margin-block: .2em; }
+.public-qa textarea + textarea, .chat-sharing textarea + textarea { margin-block: .3em .6em; }

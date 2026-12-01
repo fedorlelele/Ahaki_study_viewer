@@ -63,9 +63,13 @@
             <div id="explanation-wrap"><h4 id="explanation-title">解説</h4><textarea id="explanation" class="reading-text" aria-labelledby="explanation-title" aria-readonly="true" rows="1" spellcheck="false"></textarea></div>
             <button id="retry">もう一度解く</button>
           </section>
-          <details id="public-qa"><summary>やさしいQ&amp;A</summary>
-            <p id="qa-status" role="status"></p><div id="qa-items"></div>
-            <button id="qa-refresh" type="button">やさしいQ&amp;Aを更新</button>
+          <details class="public-qa" data-collection="beginner"><summary>やさしいQ&amp;A</summary>
+            <p id="beginner-status" role="status"></p><div class="qa-items"></div>
+            <button type="button">やさしいQ&amp;Aを更新</button>
+          </details>
+          <details class="public-qa" data-collection="community"><summary>みんなのQ&amp;A</summary>
+            <p id="community-status" role="status"></p><div class="qa-items"></div>
+            <button type="button">みんなのQ&amp;Aを更新</button>
           </details>
           <button id="ask" class="ask" aria-controls="chat-panel">この問題について質問</button>
           <nav aria-label="問題の移動" id="question-nav">
@@ -145,8 +149,8 @@
         </div>
         <div id="school-connected" hidden>
           <p id="school-identity"></p>
-          <button id="school-sharing-open" type="button">学校のAIで質問したときのQ&amp;A登録方法</button>
-          <button id="personal-sharing-open" type="button">個人のChatGPTで質問したときのQ&amp;A登録方法</button>
+          <button id="school-sharing-open" type="button">学校のAIで質問したときのみんなのQ&amp;A登録方法</button>
+          <button id="personal-sharing-open" type="button">個人のChatGPTで質問したときのみんなのQ&amp;A登録方法</button>
           <button id="school-verify" type="button">学校アカウントの状態を再確認</button>
           <button id="school-signout" type="button">学校アカウントからログアウト</button>
         </div>
@@ -170,9 +174,9 @@
     </div>
   </dialog>
   <dialog id="sharing-dialog" aria-labelledby="sharing-title" aria-describedby="sharing-explanation">
-    <div class="dialog-header"><h2 id="sharing-title">やさしいQ&amp;Aへの登録</h2></div>
+    <div class="dialog-header"><h2 id="sharing-title">みんなのQ&amp;Aへの登録</h2></div>
     <div class="settings-panels">
-      <p id="sharing-explanation">あなた自身の登録方法を選んでください。初めて設定するときは、確定するまで共有しません。登録されたQ&amp;Aは、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
+      <p id="sharing-explanation">あなた自身の登録方法を選んでください。初めて設定するときは、確定するまで共有しません。「みんなのQ&amp;A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
       <p id="sharing-disclosure"></p>
       <label class="setting-line"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
         <option value="auto">自動登録</option><option value="review">その都度ユーザーが承認</option><option value="off">登録しない</option>

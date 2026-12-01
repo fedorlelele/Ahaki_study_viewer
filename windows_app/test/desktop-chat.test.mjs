@@ -35,7 +35,8 @@ function fixture(initialMode = null, {legacy = false, eligible = true, preferred
         return {status:(options.body.source === 'school' ? mode : personalMode) === 'auto' ? 'published' : 'pending',item}
       }
       if (path === '/decision') return {status:options.body.action === 'approve' ? 'published' : 'none'}
-      return {items:[{id:'1',question:'公開質問',answer:'公開回答',source:'existing'}]}
+      return {items:[{id:'1',question:'教材の質問',answer:'教材の回答',source:'existing'},
+        {id:'2',question:'生徒の質問',answer:'生徒の回答',source:'shared'}]}
     }
   }
   const service = createDesktopChat({userData:'/example',school,emit:e=>events.push(e),makePersonal({userData,emit}) {
@@ -66,8 +67,11 @@ function fixture(initialMode = null, {legacy = false, eligible = true, preferred
 test('既定は学校のAI、設定未確定・登録オフの会話は候補にせず、問題内の文脈を維持する',async () => {
   const {service,calls,send,history,login} = fixture()
   assert.equal((await service.handle('state')).provider,'personal')
-  assert.deepEqual((await service.handle('publicQA',{problemId:'A01-001'})).map(q=>q.question),['公開質問'])
-  assert.equal(calls.at(-1).authenticated,false)
+  for (const [collection,title] of [['beginner','教材の質問'],['community','生徒の質問']]) {
+    assert.deepEqual((await service.handle('publicQA',{problemId:'A01-001',collection})).map(q=>q.question),[title])
+    assert.equal(calls.at(-1).path,'/qa?serial=A01-001&collection='+collection)
+    assert.equal(calls.at(-1).authenticated,false)
+  }
   assert.equal((await login()).provider,'school')
   await send('なぜ？')
   assert.equal(calls.some(c => c.path === '/candidate'),false)

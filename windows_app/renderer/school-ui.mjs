@@ -39,7 +39,7 @@ export function displaySharing(document, area, {turn, state, act}) {
     p.setAttribute('role','status'); p.textContent = text; area.append(p)
   }
   if (sharing?.status === 'published') {
-    message('やさしいQ&Aに登録しました。')
+    message('みんなのQ&Aに登録しました。')
     if (sharing.item) {
       const details = document.createElement('details')
       const summary = document.createElement('summary')
@@ -58,7 +58,7 @@ export function displaySharing(document, area, {turn, state, act}) {
     button('見送る','decideCandidate',{decision:'dismiss'})
     return
   }
-  if (sharing?.status === 'working') { message('やさしいQ&Aの候補を作成しています。'); return }
+  if (sharing?.status === 'working') { message('みんなのQ&Aの候補を作成しています。'); return }
   if (sharing?.status === 'error') {
     message(sharing.message)
     if (state.provider === 'personal') button('Q&A候補の作成を再試行','retryPersonalCandidate',{})
@@ -72,8 +72,8 @@ export function displaySharing(document, area, {turn, state, act}) {
 export function mountSchool(window, invoke, receive) {
   const doc = window.document, get = id => doc.getElementById(id)
   if (!get('sharing-dialog')) return null
-  const dialog = get('sharing-dialog'), publicQA = get('public-qa')
-  let info = {}, provider = 'school', selectedSource = 'school', problem = '', revision = 0, submitted = false, wasUser = ''
+  const dialog = get('sharing-dialog')
+  let info = {}, provider = 'school', selectedSource = 'school', problem = '', submitted = false, wasUser = ''
   const prompted = new Set()
   const errorText = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
   function present(source = provider) {
@@ -81,7 +81,7 @@ export function mountSchool(window, invoke, receive) {
     const personal = source === 'personal', name = personal ? '個人のChatGPT' : '学校のAI'
     selectedSource = source
     prompted.add(source)
-    get('sharing-title').textContent = name + 'のやさしいQ&A登録'
+    get('sharing-title').textContent = name + 'から「みんなのQ&A」への登録'
     get('sharing-label').textContent = name + 'で質問したときの登録方法'
     get('sharing-disclosure').textContent = personal
       ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
@@ -124,50 +124,61 @@ export function mountSchool(window, invoke, receive) {
       prompted.clear()
       if (dialog.open) dialog.close()
       wasUser = info.userId
-      if (publicQA.open) void refreshItems()
-    } else if (wasVerified !== info.verified && publicQA.open) void refreshItems()
+      refreshCommunity()
+    } else if (wasVerified !== info.verified) refreshCommunity()
     if ((provider === 'personal' ? info.personalMode : info.mode) == null && !prompted.has(provider)) present(provider)
   }
-  async function refreshItems() {
-    const version = ++revision, serial = problem
-    const parent = get('qa-items')
-    parent.replaceChildren()
-    if (!serial || !publicQA.open) return
-    get('qa-status').textContent = 'やさしいQ&Aを読み込み中…'
-    try {
-      const items = await invoke('publicQA',{problemId:serial})
-      if (revision !== version || !publicQA.open) return
-      get('qa-status').textContent = items.length ? items.length + '件' : 'この問題のやさしいQ&Aはまだありません。'
-      for (const [i,item] of items.entries()) {
-        const article = doc.createElement('article'), title = doc.createElement('h3')
-        title.textContent = 'Q&A ' + (i + 1)
-        article.append(title,readingField(doc,'質問 ' + (i+1),item.question),readingField(doc,'回答 ' + (i+1),item.answer))
-        if (item.can_withdraw || item.mine) {
-          const undo = doc.createElement('button')
-          undo.textContent = 'このQ&Aを取り下げる'
-          undo.addEventListener('click', async () => {
-            if (!window.confirm('このQ&Aを全利用者の一覧から取り下げますか？')) return
-            undo.disabled = true
-            if (!await action('withdrawQA',{id:item.id,problemId:serial},'qa-status')) undo.disabled = false
-          })
-          article.append(undo)
+  function mountCollection(panel) {
+    const collection = panel.dataset.collection
+    const summary = panel.querySelector('summary'), label = summary.textContent
+    const status = panel.querySelector('[role="status"]'), parent = panel.querySelector('.qa-items')
+    const reload = panel.querySelector('button')
+    let revision = 0
+    async function refresh() {
+      const version = ++revision, serial = problem
+      parent.replaceChildren()
+      status.textContent = ''
+      if (!serial || !panel.open) return
+      status.textContent = label + 'を読み込み中…'
+      try {
+        const items = await invoke('publicQA',{problemId:serial,collection})
+        if (revision !== version || !panel.open) return
+        status.textContent = items.length ? items.length + '件' : 'この問題の' + label + 'はまだありません。'
+        for (const [i,item] of items.entries()) {
+          const article = doc.createElement('article'), title = doc.createElement('h3')
+          title.textContent = 'Q&A ' + (i + 1)
+          article.append(title,readingField(doc,'質問 ' + (i+1),item.question),readingField(doc,'回答 ' + (i+1),item.answer))
+          if (collection === 'community' && (item.can_withdraw || item.mine)) {
+            const undo = doc.createElement('button')
+            undo.type = 'button'
+            undo.textContent = 'このQ&Aを取り下げる'
+            undo.addEventListener('click', async () => {
+              if (!window.confirm('このQ&Aを全利用者の一覧から取り下げますか？')) return
+              undo.disabled = true
+              if (!await action('withdrawQA',{id:item.id,problemId:serial},status.id)) undo.disabled = false
+              else if (problem === serial && panel.open && doc.activeElement === doc.body) summary.focus()
+            })
+            article.append(undo)
+          }
+          parent.append(article)
         }
-        parent.append(article)
-      }
-    } catch (error) { if (revision === version) get('qa-status').textContent = errorText(error) }
+      } catch (error) { if (revision === version && panel.open) status.textContent = errorText(error) }
+    }
+    panel.addEventListener('toggle',refresh)
+    reload.addEventListener('click',refresh)
+    return refresh
   }
-  publicQA.addEventListener('toggle',refreshItems)
-  get('qa-refresh').addEventListener('click',refreshItems)
+  const refreshBeginner = mountCollection(doc.querySelector('[data-collection="beginner"]'))
+  const refreshCommunity = mountCollection(doc.querySelector('[data-collection="community"]'))
   window.addEventListener('asv:problem',event => {
     const serial = event.detail?.question?.serial || ''
     if (problem === serial) return
-    problem = serial; ++revision
-    get('qa-items').replaceChildren()
-    get('qa-status').textContent = ''
-    if (publicQA.open) void refreshItems()
+    problem = serial
+    void refreshBeginner()
+    void refreshCommunity()
   })
   window.addEventListener('asv:qa-changed',event => {
-    if (event.detail === problem && publicQA.open) void refreshItems()
+    if (event.detail === problem) void refreshCommunity()
   })
   function showCodeForm() {
     const email = get('school-email').value.trim().toLowerCase()

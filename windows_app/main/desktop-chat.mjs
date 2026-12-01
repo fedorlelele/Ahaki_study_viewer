@@ -234,11 +234,17 @@ export function createDesktopChat(options) {
         break
       }
       case 'publicQA': {
-        const path = '/qa?serial=' + encodeURIComponent(required(payload.problemId))
-        if (scope() && profile) {
-          try { return (await school.request(path)).items || [] } catch { /* Public reading also works without a session. */ }
+        const {collection} = payload
+        if (!['beginner','community'].includes(collection)) throw new Error('Q&Aの種類を選んでください。')
+        const path = '/qa?serial=' + encodeURIComponent(required(payload.problemId)) + '&collection=' + collection
+        let data
+        if (collection === 'community' && scope() && profile) {
+          try { data = await school.request(path) } catch { /* Public reading also works without a session. */ }
         }
-        return (await school.request(path, {authenticated:false})).items || []
+        data ??= await school.request(path, {authenticated:false})
+        // Earlier Workers return both collections even when given a collection filter.
+        const source = collection === 'beginner' ? 'existing' : 'shared'
+        return (data.items || []).filter(item => item.source === source)
       }
       case 'withdrawQA': {
         if (!scope()) throw new Error('ASVアカウントを確認してください。')
@@ -258,7 +264,7 @@ export function createDesktopChat(options) {
         requireSchool()
         const serial = required(payload.problemId), current = generation, accountId = identity()
         const source = schoolRoute() ? 'school' : 'personal'
-        if (!sharingEnabled(source)) throw new Error('やさしいQ&Aへの登録を設定で有効にしてください。')
+        if (!sharingEnabled(source)) throw new Error('みんなのQ&Aへの登録を設定で有効にしてください。')
         const turns = schoolRoute() ? thread(serial) : await personal.handle('history',{problemId:serial})
         if (current !== generation || accountId !== identity()) throw new Error('アカウントが切り替わりました。')
         const turn = turns.find(t => t.id === payload.turnId && t.state === 'complete')
