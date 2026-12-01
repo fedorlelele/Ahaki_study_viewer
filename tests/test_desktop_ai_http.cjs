@@ -57,6 +57,17 @@ async function postgresResponse(db, resource, url, options) {
     clauses.push(identifier(key) + '=' + bind(value.slice(3)));
   }
   if (clauses.length) sql += ' where ' + clauses.join(' and ');
+  if (operation === 'GET' && url.searchParams.has('limit')) {
+    if (url.searchParams.has('order')) {
+      const terms = url.searchParams.get('order').split(',').map(term => {
+        const [column,direction] = term.split('.');
+        assert.ok(['asc','desc'].includes(direction));
+        return identifier(column) + ' ' + direction;
+      });
+      sql += ' order by ' + terms.join(',');
+    }
+    sql += ' limit ' + bind(Number(url.searchParams.get('limit'))) + ' offset ' + bind(Number(url.searchParams.get('offset')));
+  }
   const result = await db.query(sql, args);
   return operation === 'PATCH' ? new Response(null, {status:204}) : json(result.rows);
 }
@@ -69,6 +80,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
   const auth = {alice, outside, administrator};
   const providerCalls = [];
+  const webId = randomUUID();
   let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false, redirectStatus = null;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
@@ -83,6 +95,11 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         if (table === 'user_flags') return json(url.searchParams.get('user_id') === 'eq.' + auth.suspended?.id ? [{disabled:true}] : []);
         if (table === 'question_overrides') return json([]);
         if (table === 'question_beginner_qa') return json([{items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
+        if (table === 'question_qa') {
+          assert.equal(options.headers.apikey,env.SUPABASE_ANON_KEY);
+          assert.equal(options.headers.Authorization,'Bearer '+env.SUPABASE_ANON_KEY);
+          assert.equal(url.searchParams.get('status'),'eq.ok');
+        }
         return await postgresResponse(db, table, url, options);
       }
       if (url.host === 'fedorlelele.github.io') {
@@ -116,7 +133,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(response.status, expected, path + ' ' + JSON.stringify(data));
     return data;
   }
-  const publicItems = async () => (await invoke('/desktop-ai/qa?serial='+serial,undefined,null)).items;
+  const publicItems = async (user=null) => (await invoke('/desktop-ai/qa?serial='+serial+'&collection=community',undefined,user)).items;
+  const beginnerItems = async (query='') => (await invoke('/desktop-ai/qa?serial='+serial+query,undefined,null)).items;
   const chatInput = () => ({serial, context:problem.stem, messages:[{role:'user', content:'汗はなぜ体温を下げますか？'}],turn_id:randomUUID()});
   const proposal = (asked, answer) => ({serial,context:asked.context,prompt:asked.messages.at(-1).content,
     turn_id:asked.turn_id,answer:answer.answer,receipt:answer.receipt,source:'school'});
@@ -124,7 +142,19 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key, email text)');
     for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql','desktop_ai_budget.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
     await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4), ($5,$6)', [alice.id,alice.email,outside.id,outside.email,administrator.id,administrator.email]);
-    assert.equal((await publicItems()).length,1);
+    await db.exec('create table question_qa(id uuid primary key default gen_random_uuid(), serial text, question text, answer text, model text, view_count int, like_count int, created_at timestamptz default now(), status text, created_by uuid)');
+    await db.query(`insert into question_qa(id,serial,question,answer,status,created_by) values
+      ($1,$2,'Web掲載済みの疑問？','Webからの答え','ok',$3),(gen_random_uuid(),$2,'非公開','非公開','error',$3),
+      (gen_random_uuid(),'A01-002','別の問題','別の答え','ok',$3)`,[webId,serial,alice.id]);
+    assert.deepEqual((await publicItems()).map(x=>x.question),['Web掲載済みの疑問？']);
+    const [web] = await publicItems('administrator');
+    assert.equal(web.id,'web-'+webId); assert.equal(web.source,'shared');
+    assert.equal(web.can_withdraw,false); assert.equal(web.mine,false); assert.ok(!('created_by' in web));
+    assert.deepEqual((await publicItems('expired-token')).map(x=>x.id),[web.id]);
+    await invoke('/desktop-ai/decision',{id:web.id,action:'withdraw'},'administrator',400);
+    assert.deepEqual((await beginnerItems()).map(x=>x.question),['従来の疑問']);
+    assert.deepEqual(await beginnerItems('&collection=beginner'),await beginnerItems());
+    await invoke('/desktop-ai/qa?serial='+serial+'&collection=unknown',undefined,null,400);
     const initial = await invoke('/desktop-ai/session');
     assert.equal(initial.eligible,true); // An empty roster is sufficient.
     assert.equal(initial.preferred_provider,'school');
@@ -185,10 +215,16 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const calls = providerCalls.length;
     await invoke('/desktop-ai/candidate',proposal(asked,answer));
     assert.equal(providerCalls.length,calls);
-    const publicItem = (await publicItems()).find(x => x.source === 'shared');
+    const publicItem = (await publicItems()).find(x => x.id === automatic.item.id);
     assert.equal(publicItem.id,automatic.item.id);
     for (const field of ['owner_id','email','turn_id','receipt','user_id']) assert.equal(field in publicItem,false);
     assert.equal(publicItem.mine,false);
+    assert.equal(publicItem.can_withdraw,false);
+    assert.equal((await publicItems('alice')).find(x=>x.id===automatic.item.id).mine,true);
+    assert.equal((await publicItems('administrator')).find(x=>x.id===automatic.item.id).can_withdraw,true);
+    assert.deepEqual((await beginnerItems()).map(x=>x.question),['従来の疑問']);
+    const references = JSON.parse(providerCalls.at(-1).input).existing_questions;
+    assert.deepEqual(references,['Web掲載済みの疑問？']);
 
     const privateTurn = {serial, context:asked.context, turn_id:randomUUID(), source:'personal',prompt:'追加の疑問',answer:'個人の回答'};
     const before = providerCalls.length;
@@ -259,6 +295,13 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(providerCalls.find(call => call.text?.format?.type === 'json_schema').max_output_tokens,2048);
     assert.equal((await db.query("select amount_usd::float8 as n from desktop_ai_budget_ledger join desktop_ai_usage using(id) where billing_state='rejected'")).rows[0].n,0);
     budget = false;
+    await personalSetting('review');
+    nextAnswer = JSON.stringify({eligible:true,question:'Web掲載済みの疑問',answer:'重複回答'});
+    const duplicate = await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true});
+    assert.equal(duplicate.status,'none');
+    const communityRefs = JSON.parse(providerCalls.at(-1).input).existing_questions;
+    assert.ok(communityRefs.includes('Web掲載済みの疑問？') && communityRefs.includes(publicItem.question));
+    assert.ok(!communityRefs.includes('従来の疑問'));
     for (const status of [301,307]) {
       redirectStatus = status;
       const beforeRedirect = providerCalls.length;
@@ -280,6 +323,12 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true},'alice',429);
     assert.equal(providerCalls.length,currentCalls); // Both refusals occurred before OpenAI.
     assert.equal((await publicItems()).length,3);
+    // Read a second PostgREST page without exposing more rows in the old, unqualified client view.
+    await db.query("insert into question_qa(serial,question,answer,status) select $1,'Webの追加'||n,'追加回答','ok' from generate_series(1,100) n",[serial]);
+    const paged = await publicItems();
+    assert.equal(paged.length,103);
+    assert.equal(new Set(paged.map(x=>x.id)).size,103);
+    assert.equal((await beginnerItems()).length,1);
   } finally { await db.close(); }
 });
 

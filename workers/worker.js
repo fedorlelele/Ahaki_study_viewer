@@ -3544,9 +3544,10 @@ async function fetchQuestionBeginnerQaBatch(env, serials) {
   });
 }
 
-async function fetchQuestionQa(env, serial) {
-  const resp = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/question_qa?select=id,serial,question,answer,model,view_count,like_count,created_at&serial=eq.${encodeURIComponent(serial)}&status=eq.ok&order=like_count.desc&order=view_count.desc&order=created_at.desc`,
+function readPublicQuestionQa(env, serial, query) {
+  // Desktop community reads have exactly the Web reader's public fields, RLS role and publication filter.
+  return fetch(
+    `${env.SUPABASE_URL}/rest/v1/question_qa?select=id,serial,question,answer,model,view_count,like_count,created_at&serial=eq.${encodeURIComponent(serial)}&status=eq.ok&${query}`,
     {
       headers: {
         apikey: env.SUPABASE_ANON_KEY,
@@ -3555,6 +3556,10 @@ async function fetchQuestionQa(env, serial) {
       }
     }
   );
+}
+
+async function fetchQuestionQa(env, serial) {
+  const resp = await readPublicQuestionQa(env, serial, "order=like_count.desc&order=view_count.desc&order=created_at.desc");
   if (!resp.ok) {
     const detail = await resp.text();
     return jsonResponse({ message: "Supabase fetch failed", detail }, 500);
@@ -5516,9 +5521,12 @@ async function handleDesktopAI(request, env, url) {
   const path = url.pathname;
   if (path === "/desktop-ai/qa" && request.method === "GET") {
     const serial = desktopSerial(url.searchParams.get("serial"));
+    const collection = url.searchParams.get("collection") ?? "beginner";
+    if (collection === "beginner") return {items:await desktopBeginnerItems(env, serial)};
+    if (collection !== "community") throw workerError(400, "Q&Aの種類を確認してください。");
     // Expired school credentials should never prevent public reading.
     const user = request.headers.has("Authorization") ? await authenticate(request, env).catch(() => null) : null;
-    return { items: await desktopPublicItems(env, serial, user?.id, getRole(user) === "admin") };
+    return {items:await desktopCommunityItems(env, serial, user?.id, getRole(user) === "admin")};
   }
   const user = await authenticate(request, env);
   if (!user) throw desktopError(401, "unauthorized", "ASVの学校アカウントでログインしてください。");
@@ -5595,14 +5603,26 @@ async function desktopBody(request) {
   throw workerError(400, "質問データを読み込めません。");
 }
 
-async function desktopPublicItems(env, serial, actor, admin = false) {
+async function desktopBeginnerItems(env, serial) {
   const existingPath = "question_beginner_qa?select=items&serial=eq." + serial + "&is_active=eq.true&limit=1";
   const existing = await desktopRows(env, existingPath);
-  const items = normalizeQuestionBeginnerQaItems(existing[0]?.items).map((item, index) => ({
+  return normalizeQuestionBeginnerQaItems(existing[0]?.items).map((item, index) => ({
     id: "existing-" + serial + "-" + index, question: item.question, answer: item.answer, source: "existing", mine: false, can_withdraw:false
   }));
-  // Pagination keeps all contributions readable after Supabase's per-request row limit.
+}
+
+async function desktopCommunityItems(env, serial, actor, admin = false) {
   const limit = 100;
+  const items = [];
+  for (let offset = 0;; offset += limit) {
+    const response = await readPublicQuestionQa(env, serial, `order=created_at.asc,id.asc&limit=${limit}&offset=${offset}`);
+    const rows = response.ok ? await response.json() : null;
+    if (!Array.isArray(rows)) throw desktopError(503, "database_unavailable", "みんなのQ&Aを読み込めません。");
+    for (const row of rows) {
+      items.push({...normalizeQuestionQaRow(row), id:"web-" + row.id, source:"shared", mine:false, can_withdraw:false});
+    }
+    if (rows.length < limit) break;
+  }
   const select = actor ? "id,question,answer,owner_id" : "id,question,answer";
   const path = "desktop_ai_qa?select=" + select + "&serial=eq." + serial + "&status=eq.published&order=published_at.asc,id.asc&limit=" + limit;
   for (let offset = 0;; offset += limit) {
@@ -5801,7 +5821,7 @@ async function desktopCandidate(env, user, body) {
   try {
     if (desktopIdentifyingText(prompt + "\n" + answer)) return await finish();
     const [official, items] = await Promise.all([
-      desktopCanonicalQuestion(env, serial), desktopPublicItems(env, serial, null)
+      desktopCanonicalQuestion(env, serial), desktopCommunityItems(env, serial)
     ]);
     if (!official?.explanation || !official.stem) return await finish();
     // Reading the official record can span a settings change from another device.
