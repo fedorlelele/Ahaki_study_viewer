@@ -9,6 +9,14 @@ private actor SchoolWorkerFixture {
     var mode: String?
     var personalMode: String?
     var personalRevision: UUID?
+    var schoolRevision: UUID?
+    var schoolWeb: Bool?
+    var personalWeb: Bool?
+    var supportsWeb = false
+    var chatWeb: [String?] = []
+    var candidateWeb: [String?] = []
+    var decisionWeb: [String?] = []
+    func enableWeb() { supportsWeb = true }
     var legacy = false
     func useLegacyWorker() { legacy = true }
     var provider = "school"
@@ -34,8 +42,14 @@ private actor SchoolWorkerFixture {
 
     var settings: [String: Any] {
         if legacy { return ["mode": mode as Any] }
-        return ["mode": mode as Any, "personal_mode": personalMode as Any,
-                "personal_revision": personalRevision?.uuidString.lowercased() as Any]
+        var fields: [String: Any] = ["mode": mode as Any, "personal_mode": personalMode as Any,
+                                     "personal_revision": personalRevision?.uuidString.lowercased() as Any]
+        if supportsWeb {
+            fields["school_web"] = schoolWeb as Any
+            fields["personal_web"] = personalWeb as Any
+            fields["school_revision"] = schoolRevision?.uuidString.lowercased() as Any
+        }
+        return fields
     }
     var approvalCount = 0
     var decisionStatus = "published"
@@ -87,21 +101,30 @@ private actor SchoolWorkerFixture {
             provider = try XCTUnwrap(body?["provider"] as? String)
             payload = ["preferred_provider": provider]
         case "/desktop-ai/chat":
+            chatWeb.append(body?["web_share_revision"] as? String)
             let history = try XCTUnwrap(body?["messages"] as? [[String: String]])
             XCTAssertEqual(history.last?["role"], "user")
             XCTAssertNil(body?["model"])
             XCTAssertNil(body?["effort"])
             payload = ["answer": "学校の回答", "receipt": "receipt"]
         case "/desktop-ai/settings":
+            if !supportsWeb { XCTAssertNil(body?["web_share"]) }
+            let webShare = body?["web_share"] as? Bool
             if body?["source"] as? String == "personal" {
                 XCTAssertFalse(legacy)
                 XCTAssertNil(body?["mode"])
                 setPersonalMode(try XCTUnwrap(body?["personal_mode"] as? String))
+                if let webShare, personalWeb != webShare { personalWeb = webShare; personalRevision = UUID() }
             } else {
-                mode = try XCTUnwrap(body?["mode"] as? String)
+                let next = try XCTUnwrap(body?["mode"] as? String)
+                if next != mode || (webShare != nil && webShare != schoolWeb) { schoolRevision = UUID() }
+                mode = next
+                if let webShare { schoolWeb = webShare }
             }
             payload = settings
         case "/desktop-ai/candidate":
+            let revision = body?["web_share_revision"] as? String
+            candidateWeb.append(revision)
             let source = try XCTUnwrap(body?["source"] as? String)
             candidates.append(source)
             if source == "personal" {
@@ -109,8 +132,11 @@ private actor SchoolWorkerFixture {
                 XCTAssertEqual((body?["personal_revision"] as? String)?.lowercased(), personalRevision?.uuidString.lowercased())
             }
             else { XCTAssertEqual(body?["receipt"] as? String, "receipt") }
-            payload = ["status": (source == "school" ? mode : personalMode) == "auto" ? "published" : "pending", "item": item]
+            var candidate = item
+            candidate["web_share_revision"] = revision
+            payload = ["status": (source == "school" ? mode : personalMode) == "auto" ? "published" : "pending", "item": candidate]
         case "/desktop-ai/decision":
+            decisionWeb.append(body?["web_share_revision"] as? String)
             XCTAssertEqual(body?["id"] as? String, "Q1")
             if body?["action"] as? String == "approve" { approvalCount += 1 }
             payload = ["status": decisionStatus]
@@ -149,7 +175,8 @@ private actor SchoolWorkerFixture {
     }
 
     func testSharingSetupRendersAfterFirstSchoolLoginWithoutAnEnvironmentObject() async throws {
-        let (school, _) = setup()
+        let (school, worker) = setup()
+        await worker.enableWeb()
         await school.requestCode(to: "student@st.spec.ed.jp")
         await school.verifyCode("012345", remember: false)
         let firstSource = try XCTUnwrap(school.setupSource)
@@ -264,6 +291,73 @@ private actor SchoolWorkerFixture {
         turn.answer = "個人の回答"
         turn.state = .complete
         return turn
+    }
+
+    func testWebOptInPreservesExistingModeAndAppliesOnlyToNewQuestionsOfTheSelectedSource() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.review, for: .school)
+        await school.saveMode(.review, for: .personal)
+        XCTAssertEqual(school.profile?.settings.supportsWeb, false)
+        await worker.enableWeb()
+        await school.reloadProfile()
+        XCTAssertEqual(school.profile?.settings.school, .review)
+        XCTAssertNil(school.profile?.settings.webShare(.school))
+        XCTAssertEqual(school.setupSource, .school)
+
+        func askSchool() async throws -> StudyQA {
+            school.setDraft("問題について", "A01-001")
+            school.send("A01-001", context: "本文")
+            let id = try XCTUnwrap(school.turns("A01-001").last?.id)
+            for _ in 0..<300 {
+                if case .pending(let item) = school.sharing[id] { return item }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTFail("学校の質問に対応する承認待ち候補がありません。")
+            throw URLError(.timedOut)
+        }
+        let beforeConsent = try await askSchool()
+        await school.saveMode(.review, for: .school, webShare: true)
+        let revision = try XCTUnwrap(school.profile?.settings.webRevision(.school))
+        XCTAssertNil(school.profile?.settings.webRevision(.personal))
+        let afterConsent = try await askSchool()
+        XCTAssertNil(beforeConsent.web_share_revision)
+        XCTAssertEqual(afterConsent.web_share_revision, revision)
+
+        _ = try await school.decide(beforeConsent, action: "approve")
+        _ = try await school.decide(afterConsent, action: "approve")
+        _ = try await school.decide(afterConsent, action: "withdraw")
+        let chats = await worker.chatWeb, candidates = await worker.candidateWeb, decisions = await worker.decisionWeb
+        let expected = revision.uuidString.lowercased()
+        XCTAssertEqual(chats, [nil, expected])
+        XCTAssertEqual(candidates, [nil, expected])
+        XCTAssertEqual(decisions, [nil, expected, nil])
+    }
+
+    func testPersonalWebConsentIsCapturedAtSendAndIsIndependentOfSchool() async throws {
+        let (school, worker) = setup()
+        await worker.enableWeb()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.review, for: .school, webShare: false)
+        await school.saveMode(.review, for: .personal, webShare: false)
+        let earlier = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+        await school.saveMode(.review, for: .personal, webShare: true)
+        earlier(completedTurn())
+
+        let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+        let turn = completedTurn()
+        completion(turn)
+        for _ in 0..<300 {
+            if case .pending = school.sharing[turn.id] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let revision = try XCTUnwrap(school.profile?.settings.webRevision(.personal))
+        let published = await worker.candidateWeb
+        XCTAssertEqual(published, [revision.uuidString.lowercased()])
+        XCTAssertEqual(school.profile?.settings.webShare(.school), false)
+        XCTAssertNil(school.profile?.settings.webRevision(.school))
+        await school.saveMode(.review, for: .personal, webShare: false)
+        XCTAssertNil(school.profile?.settings.webRevision(.personal))
     }
 
     func testPersonalAutoAndReviewUseIndependentConfirmedSettings() async throws {

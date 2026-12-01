@@ -2,6 +2,7 @@ import ASVChat
 import SwiftUI
 
 private let audience = "「みんなのQ&A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版を使うすべての人が読めます。共有するのは短い質問と回答だけです。氏名や元の会話は掲載されません。"
+private let webAudience = "Web掲載を選ぶと、これから質問して新しく登録するQ&Aは、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者が読めます。過去のQ&Aの掲載先は変わりません。"
 
 struct SchoolAccountControls: View {
     @EnvironmentObject private var school: SchoolAI
@@ -44,6 +45,7 @@ struct SharingSetup: View {
     @ObservedObject var settings: Preferences
     @Environment(\.dismiss) private var dismiss
     @State private var choice = SharingMode.auto
+    @State private var webShare = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -59,20 +61,31 @@ struct SharingSetup: View {
                     ForEach(SharingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.radioGroup)
                 Text("「自動登録」では候補をそのまま公開します。「その都度ユーザーが承認」では掲載文を確認し、承認した候補だけを公開します。「登録しない」を選ぶと候補を作らずに質問できます。")
+                if school.profile?.settings.supportsWeb == true {
+                    Toggle("Web版の「みんなのQ&A」にも掲載する", isOn: $webShare)
+                        .toggleStyle(.checkbox)
+                        .disabled(choice == .off)
+                    Text(webAudience)
+                    Text("チェックを外すと、今後登録するQ&Aの掲載先はMac版とWindows版だけになります。")
+                }
                 if !school.status.isEmpty { Text(school.status) }
                 HStack {
                     Button("あとで") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("この設定で使う") {
                         Task {
-                            await school.saveMode(choice, for: source)
-                            if school.profile?.settings[source] == choice { dismiss() }
+                            let selectedWeb = school.profile?.settings.supportsWeb == true ? (choice != .off && webShare) : nil
+                            if await school.saveMode(choice, for: source, webShare: selectedWeb) { dismiss() }
                         }
                     }.keyboardShortcut(.defaultAction)
                 }.disabled(school.savingMode)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }.frame(minWidth: 420, idealWidth: 480, minHeight: 340, idealHeight: 450)
         .font(settings.font(-2)).lineSpacing(settings.spacing)
-        .onAppear { choice = school.profile?.settings[source] ?? .auto }
+        .onAppear {
+            choice = school.profile?.settings[source] ?? .auto
+            webShare = school.profile?.settings.webShare(source) ?? false
+        }
+        .onChange(of: choice) { _, next in if next == .off { webShare = false } }
     }
 }
 
@@ -133,7 +146,11 @@ struct TurnSharingView: View {
                 Button("Q&A候補の作成を再試行") { makeCandidate() }
             case .pending(let item):
                 Text("みんなのQ&Aへの登録候補").bold().accessibilityAddTraits(.isHeader)
-                Text(audience)
+                if item.web_share_revision != nil {
+                    Text("承認すると、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
+                } else {
+                    Text(audience)
+                }
                 QAContent(item: item)
                 HStack {
                     Button("この内容で登録する") { decide(item, "approve") }
