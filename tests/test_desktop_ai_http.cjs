@@ -34,7 +34,12 @@ async function postgresResponse(db, resource, url, options) {
     assert.equal(resource, 'desktop_ai_usage');
     const cols = Object.keys(body).map(identifier);
     const vals = Object.values(body).map(bind);
-    await db.query('insert into ' + table + '(' + cols + ') values (' + vals + ')', args);
+    try { await db.query('insert into ' + table + '(' + cols + ') values (' + vals + ')', args); }
+    catch (err) {
+      if (err.code === 'PT429') return json({code:err.code},429);
+      if (err.code === '23505') return json({code:err.code},409);
+      throw err;
+    }
     return new Response(null, {status:201});
   }
   let sql;
@@ -64,7 +69,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
   const auth = {alice, outside, administrator};
   const providerCalls = [];
-  let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false;
+  let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
     const url = new URL(input);
@@ -90,7 +95,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         assert.equal(options.headers.Authorization, 'Bearer school-fixture');
         assert.equal(body.store,false);
         if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
-        return json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:{input_tokens:90,output_tokens:12}});
+        return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:omitUsage ? undefined : {input_tokens:90,output_tokens:12}});
       }
       throw new Error('Unexpected fixture request: ' + url.origin + url.pathname);
     } catch (err) { fetchError = err; throw err; }
@@ -115,7 +120,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     turn_id:asked.turn_id,answer:answer.answer,receipt:answer.receipt,source:'school'});
   try {
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key, email text)');
-    for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
+    for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql','desktop_ai_budget.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
     await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4), ($5,$6)', [alice.id,alice.email,outside.id,outside.email,administrator.id,administrator.email]);
     assert.equal((await publicItems()).length,1);
     const initial = await invoke('/desktop-ai/session');
@@ -149,7 +154,9 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     // Older clients could select another listed model. The school chooses both values on the server.
     const unconfirmed = await invoke('/desktop-ai/chat',{...chatInput(),model:'gpt-5.4',effort:'high'});
     assert.equal(unconfirmed.model,'gpt-5.4-mini');
-    assert.equal(providerCalls.at(-1).model,'gpt-5.4-mini');
+    assert.equal(providerCalls.at(-1).model,'gpt-5.4-mini-2026-03-17');
+    assert.equal(providerCalls.at(-1).service_tier,'default');
+    assert.equal(providerCalls.at(-1).max_output_tokens,8192);
     assert.equal(providerCalls.at(-1).reasoning.effort,'medium');
     assert.equal(unconfirmed.receipt,null);
 
@@ -244,6 +251,24 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(report.per_user[0].email,alice.email);
     assert.equal(report.per_user[0].questions,2); assert.equal(report.per_user[0].extractions,4);
     assert.ok(!('answer' in report.per_user[0]) && !('prompt' in report.per_user[0]));
+
+    assert.ok(Number(report.estimated_usd) > 0);
+    assert.equal(providerCalls.find(call => call.text?.format?.type === 'json_schema').max_output_tokens,2048);
+    assert.equal((await db.query("select amount_usd::float8 as n from desktop_ai_budget_ledger join desktop_ai_usage using(id) where billing_state='rejected'")).rows[0].n,0);
+    budget = false; omitUsage = true;
+    const noUsage = chatInput();
+    await invoke('/desktop-ai/chat',noUsage);
+    const unknown = await db.query('select amount_usd::float8 as n,closed_at from desktop_ai_budget_ledger join desktop_ai_usage using(id) where turn_id=$1',[noUsage.turn_id]);
+    assert.equal(unknown.rows[0].n,0.336864);
+    assert.ok(unknown.rows[0].closed_at);
+    await invoke('/desktop-ai/chat',noUsage,'alice',409);
+    const currentCalls = providerCalls.length;
+    await db.exec("insert into desktop_ai_budget_ledger values(gen_random_uuid(),now(),now(),59.50,false)");
+    assert.equal((await invoke('/desktop-ai/chat',chatInput(),'alice',429)).code,'budget_exhausted');
+    await personalSetting('review');
+    await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true},'alice',429);
+    assert.equal(providerCalls.length,currentCalls); // Both refusals occurred before OpenAI.
+    assert.equal((await publicItems()).length,3);
   } finally { await db.close(); }
 });
 

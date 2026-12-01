@@ -2,11 +2,11 @@
 
 ## デスクトップ版の学校AIを有効にする
 
-1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、続いて `workers/sql/desktop_ai_usage_report.sql` を適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
+1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
 2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
 3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。下記のメール配信設定を確認し、利用者が確認コードを学校メールで受け取れるようにする。
 4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」を開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
-5. ASV専用プロジェクトの月額上限を後日 **60 USD** にする。OpenAIのプロジェクト設定の「Limits」で金額を指定し、上限到達時の停止を有効にする。両OSの学校チャット、学校AIと個人ChatGPTからのQ&A候補作成が同じ枠を使用する。上限反映の時間差で少額超過する場合がある。[OpenAIの支出上限](https://developers.openai.com/api/docs/guides/spend-limits)
+5. 予算はMac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校AI・個人ChatGPTの会話からのQ&A候補作成がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
 
 ### 学校の利用資格
 
@@ -29,10 +29,29 @@ Authのメールテンプレート **Confirm signup** と **Magic link or OTP** 
 
 ### 学校のモデルとエフォート
 
-学校のAIの回答には、Workerが決めたモデルとエフォートを使用する。初期値は `gpt-5.4-mini` と `auto`。デスクトップ版には使用中の値を表示する。管理者が変更する場合は、`DESKTOP_AI_MODELS` の先頭に使うモデルと100万トークンあたりの米ドル単価を指定し、`DESKTOP_AI_DEFAULT_EFFORT` にそのモデルが対応するエフォートを指定する。利用者の端末から別の値が送られても、学校APIのリクエストにはWorkerの値が適用される。個人のChatGPTのモデル・エフォートは利用者本人が選ぶ。
+学校のAIには `gpt-5.4-mini-2026-03-17` の標準サービスを使う。端末には `gpt-5.4-mini` と現在のエフォートを表示する。管理者は `DESKTOP_AI_DEFAULT_EFFORT` でエフォートを指定できる。初期値は `auto`。既存の `DESKTOP_AI_MODELS` は先頭のモデルとエフォートの許可リストを読む。モデルや料金を変更するときは、Workerと予算SQLの両方を更新する。個人のChatGPTでは本人がモデルとエフォートを選べる。
 
 ```json
-[{"id":"gpt-5.4-mini","efforts":["auto","low","medium","high"],"input_usd":0.75,"cached_usd":0.075,"output_usd":4.5}]
+[{"id":"gpt-5.4-mini","efforts":["auto","low","medium","high"]}]
+```
+
+### 月60ドルの予約と精算
+
+学校APIの呼び出し前に、データベースが全員分の確定額と予約額を合計し、今回の最大額が残っている場合だけ予約する。質問1回の最大額は0.336864ドル、Q&A抽出は0.309216ドル。入力40万トークンをすべて未キャッシュと仮定し、出力は推論を含めてそれぞれ8,192、2,048トークンに制限する。標準の100万トークン単価は入力0.75ドル、キャッシュ入力0.075ドル、出力4.50ドル。残高が1回の最大額を下回ると、60ドルに少し余裕を残して受付を止める。[OpenAIのモデル仕様と料金](https://developers.openai.com/api/docs/models/gpt-5.4-mini)・[サービス階層の指定](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
+応答で利用量を確認できたら、途中で生成が終わった分も含めて実績額へ精算する。生成前に明確に拒否されたリクエストは予約を解放する。完了済みで利用量が不明なときは最大額を計上する。通信切断などで完了自体を確認できない場合は、請求明細と照合できるまで翌月以降も予約を引き継ぐ。UTCの月境界をまたぐ処理は両月に算入する。管理画面の概算額はトークン確認済みの利用分を表示する。
+
+適用時には、以前の学校AIが `workers/worker.js`（コミット `c330a24`）の出力制限でASV専用キーを使用していたことを確認する。この版が `gpt-5.4-mini` で行った既存の質問は1回0.673728ドル、候補は0.618432ドルを開始残高に繰り入れる。旧版は価格階層を記録していなかったため、このモデルのFastモード単価（入力1.50ドル、出力9.00ドル／100万トークン）で全量を見積もる。終了時刻の記録がない行は、前月開始分も移行月の枠に含める。未知の旧モデルは1件60ドルを保留する。[OpenAIのFastモード料金](https://openai.com/api-fast-mode/)
+
+初回移行時に、専用プロジェクトの履歴とASVの既存行を照合する。削除済みアカウントやこのWorkerを経由しない学校APIの費用があれば、確認額も独立した台帳行として加算してから学校AIを有効にする。管理者はSQL Editorで次の内訳を確認できる。旧利用分または未確認分を請求と照合できた場合は、台帳の対象行の `amount_usd` と `closed_at` に確認した利用額と最終処理時刻を設定する。並行予約との整合を保つため、手動精算も `begin`、`select pg_advisory_xact_lock(19750924, 6000)`、対象行の更新、`commit` の順に行う。学校APIの専用キーはこのWorkerだけで使用する。
+
+```sql
+select b.id, b.opened_at, b.closed_at, b.amount_usd, b.legacy, u.billing_state
+from public.desktop_ai_budget_ledger b
+left join public.desktop_ai_usage u using (id)
+where b.closed_at is null
+   or b.closed_at >= (date_trunc('month', now() at time zone 'UTC') at time zone 'UTC')
+order by b.opened_at;
 ```
 
 ### 利用状況と掲載の管理
