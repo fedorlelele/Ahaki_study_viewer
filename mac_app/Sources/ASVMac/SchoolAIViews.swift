@@ -143,8 +143,8 @@ struct TurnSharingView: View {
         Task {
             defer { working = false }
             do {
-                try await school.decide(item, action: action, turn: turn.id)
-                announce(action == "approve" ? "登録しました。" : "登録を見送りました。")
+                let result = try await school.decide(item, action: action, turn: turn.id)
+                announce(result.announcement)
             } catch { self.error = error.localizedDescription; announce(self.error) }
         }
     }
@@ -210,7 +210,10 @@ struct PublicStudyQA: View {
                 isWithdrawing = true
                 Task {
                     defer { isWithdrawing = false }
-                    do { try await school.decide(item, action: "withdraw"); announce("取り下げました。") }
+                    do {
+                        let result = try await school.decide(item, action: "withdraw")
+                        announce(result.announcement)
+                    }
                     catch { self.error = error.localizedDescription }
                 }
             }

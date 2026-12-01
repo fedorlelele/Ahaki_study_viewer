@@ -7,6 +7,8 @@ private actor SchoolWorkerFixture {
     var candidates: [String] = []
     var mode: String?
     var approvalCount = 0
+    var decisionStatus = "published"
+    func simulateDecision(_ status: String) { decisionStatus = status }
     var publicBearer: String?
     var denyPublicBearer = false
     func disableMember() { denyPublicBearer = true }
@@ -43,9 +45,8 @@ private actor SchoolWorkerFixture {
             payload = ["status": source == "school" && mode == "auto" ? "published" : "pending", "item": item]
         case "/desktop-ai/decision":
             XCTAssertEqual(body?["id"] as? String, "Q1")
-            XCTAssertEqual(body?["action"] as? String, "approve")
-            approvalCount += 1
-            payload = ["status": "published"]
+            if body?["action"] as? String == "approve" { approvalCount += 1 }
+            payload = ["status": decisionStatus]
         case "/desktop-ai/qa":
             publicBearer = request.value(forHTTPHeaderField: "Authorization")
             if denyPublicBearer, publicBearer != nil {
@@ -120,6 +121,21 @@ private actor SchoolWorkerFixture {
         await school.makeCandidate(turn, serial: "A01-001", context: "本文", personal: true)
         let sources = await worker.candidates
         XCTAssertEqual(sources, ["personal"])
+    }
+
+    func testApprovalAnnouncementReflectsPublicationOnServer() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        let turn = UUID()
+        let item = StudyQA(id: "Q1", question: "疑問", answer: "回答", source: "shared", mine: true, can_withdraw: true)
+        await worker.simulateDecision("none")
+        let prevented = try await school.decide(item, action: "approve", turn: turn)
+        XCTAssertEqual(prevented.announcement, "このQ&Aは公開されていません。")
+        guard case .some(.none) = school.sharing[turn] else { return XCTFail("公開禁止") }
+        await worker.simulateDecision("published")
+        let alreadyShared = try await school.decide(item, action: "dismiss", turn: turn)
+        XCTAssertEqual(alreadyShared.announcement, "このQ&Aは公開されています。")
+        guard case .published = school.sharing[turn] else { return XCTFail("別端末で公開済み") }
     }
 
     func testPersonalLoginVaultAndTranscriptFollowASVUser() async throws {

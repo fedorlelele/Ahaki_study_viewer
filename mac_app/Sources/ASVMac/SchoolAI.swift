@@ -104,6 +104,18 @@ enum QASharing {
     case working, none, pending(StudyQA), published(StudyQA), failed(String)
 }
 
+enum QADecisionStatus: String, Decodable {
+    case published, pending, none, missing
+
+    var announcement: String {
+        switch self {
+        case .published: return "このQ&Aは公開されています。"
+        case .pending: return "このQ&Aは承認待ちです。"
+        case .none, .missing: return "このQ&Aは公開されていません。"
+        }
+    }
+}
+
 private struct CandidateOrigin {
     let receipt: String
     let serial: String
@@ -396,17 +408,26 @@ final class SchoolAI: ObservableObject {
         }
     }
 
-    func decide(_ item: StudyQA, action: String, turn: UUID? = nil) async throws {
-        struct Reply: Decodable { let status: String }
+    @discardableResult
+    func decide(_ item: StudyQA, action: String, turn: UUID? = nil) async throws -> QADecisionStatus {
+        struct Reply: Decodable { let status: QADecisionStatus }
         let owner = generation
         let result = try await post("decision", ["id": item.id, "action": action], as: Reply.self)
         try requireGeneration(owner)
-        let published = result.status == "published"
-        if let turn { sharing[turn] = published ? .published(item) : QASharing.none }
-        for (turnID, state) in sharing {
-            if case .published(let other) = state, other.id == item.id, !published { sharing[turnID] = QASharing.none }
+        if let turn {
+            switch result.status {
+            case .published: sharing[turn] = .published(item)
+            case .pending: sharing[turn] = .pending(item)
+            case .none, .missing: sharing[turn] = QASharing.none
+            }
+        }
+        if result.status == .none || result.status == .missing {
+            for (id, state) in sharing {
+                if case .published(let other) = state, other.id == item.id { sharing[id] = QASharing.none }
+            }
         }
         publicRevision += 1
+        return result.status
     }
 
     func publicQA(_ serial: String) async throws -> [StudyQA] {
