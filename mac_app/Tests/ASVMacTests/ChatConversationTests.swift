@@ -44,7 +44,8 @@ final class ChatConversationTests: XCTestCase {
         let chat = StudyChat(loadVault: { vault }, saveVault: { vault = $0 }, inferenceSession: session)
         func ask(_ prompt: String, problem: String = "A01-001") async throws -> String {
             chat.setDraft(prompt, for: problem)
-            chat.send(problemID: problem, context: "問題 " + problem)
+            var completions = [ChatTurn]()
+            chat.send(problemID: problem, context: "問題 " + problem) { completions.append($0) }
             XCTAssertEqual(chat.answeringProblemID, problem)
             XCTAssertTrue(chat.draft(for: problem).isEmpty)
             let clock = ContinuousClock()
@@ -52,6 +53,7 @@ final class ChatConversationTests: XCTestCase {
             while chat.isBusy && clock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
             let turn = try XCTUnwrap(chat.turns(for: problem).last)
             XCTAssertEqual(turn.state, .complete)
+            XCTAssertEqual(completions, [turn])
             return turn.answer
         }
         let first = try await ask("最初の質問")

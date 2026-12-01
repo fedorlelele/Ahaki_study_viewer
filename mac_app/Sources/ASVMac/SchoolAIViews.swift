@@ -8,21 +8,26 @@ struct SchoolAccountControls: View {
     @EnvironmentObject private var chat: StudyChat
     @State private var email = ""
     @State private var password = ""
-    @State private var showMode = false
+    @State private var editingSource: SharingSource?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let session = school.session {
                 Text(verbatim: session.email).textSelection(.enabled)
                 if school.eligible {
-                    Text("やさしいQ&Aへの登録　" + (school.profile?.mode?.title ?? "未確認"))
-                    Button("登録方法を変更…") { showMode = true }
+                    Text("やさしいQ&Aへの登録").accessibilityAddTraits(.isHeader)
+                    ForEach(SharingSource.allCases) { source in
+                        Button(source.title + "　" + (school.profile?.settings[source]?.title ?? "未設定") + "　変更…") {
+                            editingSource = source
+                        }
+                        .disabled(source == .personal && school.profile?.settings.supportsPersonal != true)
+                    }
                 } else {
                     Button("学校の利用資格を確認") { Task { await school.reloadProfile() } }
                 }
                 Button("学校アカウントからログアウト") { school.signOut() }
             } else {
-                Text("本校の生徒はASVの学校アカウントでログインすると、学校のAIを利用できます。")
+                Text("確認済みの @st.spec.ed.jp のメールアドレスでASVにログインすると、学校のAIを利用できます。")
                 TextField("ASVのメールアドレス", text: $email).textContentType(.emailAddress)
                 SecureField("ASVのパスワード", text: $password).textContentType(.password)
                 Button(school.changingAccount ? "ログイン中…" : "学校アカウントでログイン") {
@@ -34,12 +39,13 @@ struct SchoolAccountControls: View {
             if !school.status.isEmpty { Text(school.status).textSelection(.enabled) }
         }
         .disabled(chat.isBusy || school.changingAccount || school.answeringProblem != nil || school.savingMode)
-        .sheet(isPresented: $showMode) { SharingSetup() }
+        .sheet(item: $editingSource) { SharingSetup(source: $0) }
         .onChange(of: school.status) { _, new in if !new.isEmpty { announce(new) } }
     }
 }
 
 struct SharingSetup: View {
+    let source: SharingSource
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var school: SchoolAI
     @EnvironmentObject private var settings: Preferences
@@ -47,27 +53,31 @@ struct SharingSetup: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("やさしいQ&Aへの登録").font(settings.font(2, bold: true)).accessibilityAddTraits(.isHeader)
+                Text(source.title + "のやさしいQ&A登録設定").font(settings.font(2, bold: true)).accessibilityAddTraits(.isHeader)
                 Text(audience)
-                Text("学校のAIでは、役立つ疑問を会話から選んでQ&Aにまとめます。個人のChatGPTでは、あなたが選んだやり取りだけで候補を作り、毎回、全文を確認してから登録します。")
+                if source == .personal {
+                    Text("「自動登録」または「その都度ユーザーが承認」を選ぶと、今後ASVで個人のChatGPTに質問するたびに、その問題とその1往復の質問・回答を学校のAIに送り、共有候補を作ります。")
+                } else {
+                    Text("学校のAIとのやり取りから、同じ問題の学習に役立つ短いQ&Aを作ります。")
+                }
                 Picker("登録方法", selection: $choice) {
                     ForEach(SharingMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.radioGroup)
-                Text("「登録しない」を選んでもAIに質問できます。登録方法は設定から変更できます。")
+                Text("「自動登録」では候補をそのまま公開します。「その都度ユーザーが承認」では掲載文を確認し、承認した候補だけを公開します。「登録しない」を選ぶと候補を作らずに質問できます。")
                 if !school.status.isEmpty { Text(school.status) }
                 HStack {
                     Button("あとで") { dismiss() }.keyboardShortcut(.cancelAction)
                     Button("この設定で使う") {
                         Task {
-                            await school.saveMode(choice)
-                            if school.profile?.mode == choice { dismiss() }
+                            await school.saveMode(choice, for: source)
+                            if school.profile?.settings[source] == choice { dismiss() }
                         }
                     }.keyboardShortcut(.defaultAction)
                 }.disabled(school.savingMode)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }.frame(minWidth: 420, idealWidth: 480, minHeight: 340, idealHeight: 450)
         .font(settings.font(-2)).lineSpacing(settings.spacing)
-        .onAppear { choice = school.profile?.mode ?? .auto }
+        .onAppear { choice = school.profile?.settings[source] ?? .auto }
     }
 }
 
@@ -91,13 +101,18 @@ struct SchoolModelControl: View {
 
 struct TurnSharingView: View {
     let turn: ChatTurn
-    let serial: String
-    let context: String
-    let personal: Bool
     @EnvironmentObject private var school: SchoolAI
     @State private var reviewing = false
     @State private var working = false
     @State private var error = ""
+
+    private var candidateAnnouncement: String? {
+        switch school.sharing[turn.id] {
+        case .pending: return "やさしいQ&Aの登録候補があります。"
+        case .published: return "やさしいQ&Aに登録しました。"
+        default: return nil
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -120,21 +135,17 @@ struct TurnSharingView: View {
                 DisclosureGroup("登録内容を見る", isExpanded: $reviewing) { QAContent(item: item) }
                     .disclosureGroupStyle(FullWidthDisclosureStyle())
             case nil:
-                if personal, school.personalShareable.contains(turn.id) {
-                    Button("このやり取りを学校のAIに送り、Q&A候補を作る") { makeCandidate() }
-                    Text("送るのはこの問題と、この1往復の質問・回答です。候補の全文を確認して承認したときだけ登録します。")
-                }
+                EmptyView()
             }
             if !error.isEmpty { Text(error) }
+        }
+        .onChange(of: candidateAnnouncement) { previous, next in
+            if previous == nil, let next { announce(next) }
         }
     }
 
     private func makeCandidate() {
-        Task {
-            await school.makeCandidate(turn, serial: serial, context: context, personal: personal)
-            if case .pending = school.sharing[turn.id] { announce("やさしいQ&Aの登録候補があります。") }
-            if case .published = school.sharing[turn.id] { announce("やさしいQ&Aに登録しました。") }
-        }
+        Task { await school.makeCandidate(turn) }
     }
 
     private func decide(_ item: StudyQA, _ action: String) {

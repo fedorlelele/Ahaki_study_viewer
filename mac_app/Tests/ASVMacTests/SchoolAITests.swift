@@ -6,6 +6,21 @@ import XCTest
 private actor SchoolWorkerFixture {
     var candidates: [String] = []
     var mode: String?
+    var personalMode: String?
+    var personalRevision: UUID?
+    var legacy = false
+    func useLegacyWorker() { legacy = true }
+
+    func setPersonalMode(_ mode: String) {
+        if personalMode != mode { personalRevision = UUID() }
+        personalMode = mode
+    }
+
+    var settings: [String: Any] {
+        if legacy { return ["mode": mode as Any] }
+        return ["mode": mode as Any, "personal_mode": personalMode as Any,
+                "personal_revision": personalRevision?.uuidString.lowercased() as Any]
+    }
     var approvalCount = 0
     var decisionStatus = "published"
     func simulateDecision(_ status: String) { decisionStatus = status }
@@ -26,23 +41,32 @@ private actor SchoolWorkerFixture {
                        "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
         case "/desktop-ai/session":
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer student-token")
-            payload = ["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": true, "mode": mode as Any,
+            payload = settings.merging(["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": true,
                        "models": [["id": "model-a", "efforts": ["auto", "low"]]], "default_model": "model-a",
-                       "default_effort": "auto"]
+                       "default_effort": "auto"]) { _, fresh in fresh }
         case "/desktop-ai/chat":
             let history = try XCTUnwrap(body?["messages"] as? [[String: String]])
             XCTAssertEqual(history.last?["role"], "user")
             XCTAssertEqual(body?["model"] as? String, "model-a")
             payload = ["answer": "学校の回答", "receipt": "receipt"]
         case "/desktop-ai/settings":
-            mode = try XCTUnwrap(body?["mode"] as? String)
-            payload = ["mode": mode!]
+            if body?["source"] as? String == "personal" {
+                XCTAssertFalse(legacy)
+                XCTAssertNil(body?["mode"])
+                setPersonalMode(try XCTUnwrap(body?["personal_mode"] as? String))
+            } else {
+                mode = try XCTUnwrap(body?["mode"] as? String)
+            }
+            payload = settings
         case "/desktop-ai/candidate":
             let source = try XCTUnwrap(body?["source"] as? String)
             candidates.append(source)
-            if source == "personal" { XCTAssertEqual(body?["personal_opt_in"] as? Bool, true) }
+            if source == "personal" {
+                XCTAssertNil(body?["personal_opt_in"])
+                XCTAssertEqual((body?["personal_revision"] as? String)?.lowercased(), personalRevision?.uuidString.lowercased())
+            }
             else { XCTAssertEqual(body?["receipt"] as? String, "receipt") }
-            payload = ["status": source == "school" && mode == "auto" ? "published" : "pending", "item": item]
+            payload = ["status": (source == "school" ? mode : personalMode) == "auto" ? "published" : "pending", "item": item]
         case "/desktop-ai/decision":
             XCTAssertEqual(body?["id"] as? String, "Q1")
             if body?["action"] as? String == "approve" { approvalCount += 1 }
@@ -76,8 +100,8 @@ private actor SchoolWorkerFixture {
         let (school, worker) = setup()
         await school.signIn(email: "student@st.spec.ed.jp", password: "example")
         XCTAssertTrue(school.useSchool)
-        XCTAssertTrue(school.showSetup)
-        XCTAssertFalse(school.canShare)
+        XCTAssertEqual(school.setupSource, .school)
+        XCTAssertFalse(school.canShare(.school))
         let serial = "A01-001"
         school.setDraft("どうして？", serial)
         school.send(serial, context: "本文")
@@ -85,8 +109,8 @@ private actor SchoolWorkerFixture {
         XCTAssertEqual(school.turns(serial).last?.answer, "学校の回答")
         let initialSources = await worker.candidates
         XCTAssertEqual(initialSources, [])
-        await school.saveMode(.auto)
-        XCTAssertFalse(school.showSetup)
+        await school.saveMode(.auto, for: .school)
+        XCTAssertNil(school.setupSource)
         school.setDraft("もう一つ", serial)
         school.send(serial, context: "本文")
         for _ in 0..<300 where school.publicRevision == 0 { try await Task.sleep(for: .milliseconds(5)) }
@@ -95,32 +119,81 @@ private actor SchoolWorkerFixture {
         school.signOut()
         XCTAssertTrue(school.turns(serial).isEmpty)
         XCTAssertFalse(school.useSchool)
-        XCTAssertFalse(school.canShare)
+        XCTAssertFalse(school.canShare(.school))
     }
 
-    func testPersonalChatRequiresExplicitExtractionAndSeparateApprovalEvenInAutoMode() async throws {
-        let (school, worker) = setup()
-        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
-        await school.saveMode(.auto)
-        school.selectSchool(false)
+    private func completedTurn() -> ChatTurn {
         var turn = ChatTurn(question: "個人の質問")
         turn.answer = "個人の回答"
         turn.state = .complete
-        school.allowPersonalCandidate(turn.id)
-        let before = await worker.candidates
-        XCTAssertEqual(before, [])
-        await school.makeCandidate(turn, serial: "A01-001", context: "本文", personal: true)
-        guard case let .pending(item) = school.sharing[turn.id] else { return XCTFail("候補の承認が必要") }
-        let approvalsBefore = await worker.approvalCount
-        XCTAssertEqual(approvalsBefore, 0)
-        try await school.decide(item, action: "approve", turn: turn.id)
-        let approvalsAfter = await worker.approvalCount
-        XCTAssertEqual(approvalsAfter, 1)
-        await school.saveMode(.off)
-        XCTAssertFalse(school.canShare)
-        await school.makeCandidate(turn, serial: "A01-001", context: "本文", personal: true)
+        return turn
+    }
+
+    func testPersonalAutoAndReviewUseIndependentConfirmedSettings() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.off, for: .school)
+        school.selectSchool(false)
+        XCTAssertEqual(school.setupSource, .personal)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        for mode in [SharingMode.review, .auto] {
+            await school.saveMode(mode, for: .personal)
+            XCTAssertEqual(school.profile?.settings.school, .off)
+            let turn = completedTurn()
+            let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+            completion(turn)
+            for _ in 0..<300 {
+                if case .pending = school.sharing[turn.id] { break }
+                if case .published = school.sharing[turn.id] { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if mode == .review {
+                guard case let .pending(item) = school.sharing[turn.id] else { return XCTFail("全文の承認を待機") }
+                try await school.decide(item, action: "approve", turn: turn.id)
+            } else {
+                guard case .published = school.sharing[turn.id] else { return XCTFail("自動登録") }
+            }
+        }
+        let approvals = await worker.approvalCount
+        XCTAssertEqual(approvals, 1)
+        await school.saveMode(.off, for: .personal)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
         let sources = await worker.candidates
-        XCTAssertEqual(sources, ["personal"])
+        XCTAssertEqual(sources, ["personal", "personal"])
+    }
+
+    func testPersonalConsentNotInheritedOrRetroactivelyAppliedAcrossDevices() async throws {
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.auto, for: .school)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        await school.saveMode(.review, for: .personal)
+        let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
+        await worker.setPersonalMode("off")
+        await worker.setPersonalMode("auto")
+        let turn = completedTurn()
+        completion(turn)
+        for _ in 0..<300 {
+            if case .some(.none) = school.sharing[turn.id] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard case .some(.none) = school.sharing[turn.id] else { return XCTFail("古い承認のやり取りを送らない") }
+        XCTAssertEqual(school.profile?.settings.personal, .auto)
+        let sources = await worker.candidates
+        XCTAssertTrue(sources.isEmpty)
+        XCTAssertTrue(school.canShare(.school))
+    }
+
+    func testOlderWorkerCannotChangeSchoolPreferencesWhenSettingPersonalMode() async {
+        let (school, worker) = setup()
+        await worker.useLegacyWorker()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.review, for: .school)
+        await school.saveMode(.auto, for: .personal)
+        XCTAssertEqual(school.profile?.settings.supportsPersonal, false)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        let original = await worker.mode
+        XCTAssertEqual(original, "review")
     }
 
     func testApprovalAnnouncementReflectsPublicationOnServer() async throws {

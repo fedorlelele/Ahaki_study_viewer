@@ -16,6 +16,30 @@ enum SharingMode: String, CaseIterable, Codable {
     }
 }
 
+enum SharingSource: String, Identifiable, CaseIterable {
+    case school, personal
+    var id: Self { self }
+    var title: String { self == .school ? "学校のAI" : "個人のChatGPT" }
+}
+
+struct SharingSettings: Decodable {
+    private enum CodingKeys: String, CodingKey { case mode, personal_mode, personal_revision }
+    let school: SharingMode?
+    let personal: SharingMode?
+    let personalRevision: UUID?
+    let supportsPersonal: Bool
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        school = try fields.decodeIfPresent(SharingMode.self, forKey: .mode)
+        personal = try fields.decodeIfPresent(SharingMode.self, forKey: .personal_mode)
+        personalRevision = try fields.decodeIfPresent(UUID.self, forKey: .personal_revision)
+        supportsPersonal = fields.contains(.personal_mode) && fields.contains(.personal_revision)
+    }
+
+    subscript(_ source: SharingSource) -> SharingMode? { source == .school ? school : personal }
+}
+
 struct SchoolModel: Decodable, Identifiable {
     let id: String
     let efforts: [String]
@@ -25,10 +49,22 @@ struct SchoolProfile: Decodable {
     let user_id: String
     let email: String
     let eligible: Bool
-    var mode: SharingMode?
+    var settings: SharingSettings
     let models: [SchoolModel]
     let default_model: String?
     let default_effort: String?
+
+    private enum CodingKeys: String, CodingKey { case user_id, email, eligible, models, default_model, default_effort }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        user_id = try values.decode(String.self, forKey: .user_id)
+        email = try values.decode(String.self, forKey: .email)
+        eligible = try values.decode(Bool.self, forKey: .eligible)
+        models = try values.decode([SchoolModel].self, forKey: .models)
+        default_model = try values.decodeIfPresent(String.self, forKey: .default_model)
+        default_effort = try values.decodeIfPresent(String.self, forKey: .default_effort)
+        settings = try SharingSettings(from: decoder)
+    }
 }
 
 struct StudyQA: Decodable, Identifiable {
@@ -117,7 +153,8 @@ enum QADecisionStatus: String, Decodable {
 }
 
 private struct CandidateOrigin {
-    let receipt: String
+    let source: SharingSource
+    let authorization: String
     let serial: String
     let context: String
 }
@@ -129,7 +166,7 @@ final class SchoolAI: ObservableObject {
     @Published private(set) var useSchool = false
     @Published private(set) var changingAccount = false
     @Published private(set) var savingMode = false
-    @Published var showSetup = false
+    @Published var setupSource: SharingSource?
     @Published private(set) var status = ""
     @Published private(set) var answeringProblem: String?
     @Published private(set) var model = ""
@@ -139,9 +176,7 @@ final class SchoolAI: ObservableObject {
     @Published private(set) var publicRevision = 0
 
     private let service: StudyWebService?
-    private(set) var personalShareable = Set<UUID>()
-    func allowPersonalCandidate(_ id: UUID) { if canShare { personalShareable.insert(id) } }
-    private var receipts = [UUID: CandidateOrigin]()
+    private var origins = [UUID: CandidateOrigin]()
     private var work: Task<Void, Never>?
     private var refresh: Task<SchoolSession, Error>?
     private var generation = UUID()
@@ -165,7 +200,10 @@ final class SchoolAI: ObservableObject {
     }
 
     var eligible: Bool { profile?.eligible == true }
-    var canShare: Bool { eligible && profile?.mode != nil && profile?.mode != .off }
+    func canShare(_ source: SharingSource) -> Bool {
+        guard eligible, let settings = profile?.settings, let mode = settings[source], mode != .off else { return false }
+        return source == .school || settings.personalRevision != nil
+    }
     var currentAccount: String? { session?.userID }
 
     func restore() async {
@@ -226,26 +264,33 @@ final class SchoolAI: ObservableObject {
         catch { if !(error is CancellationError) { status = error.localizedDescription } }
     }
 
-    private func fetchProfile(initial: Bool, prompt: Bool) async throws {
+    @discardableResult
+    private func fetchProfile(initial: Bool, prompt: Bool) async throws -> Bool {
         let owner = generation
         let version = epoch
         let profile = try await client().desktopAI("desktop-ai/session", token: token(), as: SchoolProfile.self)
         try requireGeneration(owner)
-        guard profile.user_id == session?.userID, epoch == version else { return }
+        guard profile.user_id == session?.userID, epoch == version else { return false }
         self.profile = profile
-        if !canShare { clearSharing() }
+        clearDisabledSharing()
         if initial || !profile.eligible { useSchool = profile.eligible }
         if !profile.models.contains(where: { $0.id == model }) {
             selectModel(profile.default_model ?? profile.models.first?.id ?? "")
         }
-        if profile.eligible, profile.mode == nil, prompt { showSetup = true }
+        if profile.eligible, prompt {
+            if profile.settings.school == nil, useSchool { setupSource = .school }
+            else if profile.settings.supportsPersonal, profile.settings.personal == nil { setupSource = .personal }
+        }
         status = profile.eligible ? "" : "このASVアカウントでは個人のChatGPTを利用できます。"
+        return true
     }
 
     func selectSchool(_ use: Bool) {
         guard session != nil, answeringProblem == nil else { return }
         guard !use || eligible || profile == nil else { return }
         useSchool = use
+        if use, eligible, profile?.settings.school == nil { setupSource = .school }
+        if !use, eligible, profile?.settings.supportsPersonal == true, profile?.settings.personal == nil { setupSource = .personal }
     }
 
     func selectModel(_ id: String) {
@@ -266,33 +311,38 @@ final class SchoolAI: ObservableObject {
         session = nil
         profile = nil
         threads = [:]
-        clearSharing()
+        origins.removeAll()
+        sharing.removeAll()
         useSchool = false
-        showSetup = false
+        setupSource = nil
         model = ""
         status = ""
     }
 
-    private func clearSharing() {
-        receipts.removeAll()
-        sharing.removeAll()
-        personalShareable.removeAll()
+    private func clearDisabledSharing() {
+        for (turn, origin) in origins where !canShare(origin.source) {
+            origins.removeValue(forKey: turn)
+            sharing.removeValue(forKey: turn)
+        }
     }
 
-    func saveMode(_ mode: SharingMode) async {
+    func saveMode(_ mode: SharingMode, for source: SharingSource) async {
         guard eligible, !savingMode else { return }
+        // An older Worker treats every settings write as a school preference.
+        guard source == .school || profile?.settings.supportsPersonal == true else { return }
         let owner = generation
         savingMode = true
         epoch += 1
         defer { savingMode = false }
         do {
-            struct Reply: Decodable { let mode: SharingMode }
-            let reply = try await post("settings", ["mode": mode.rawValue], as: Reply.self)
+            let field = source == .school ? "mode" : "personal_mode"
+            let reply = try await post("settings", [field: mode.rawValue, "source": source.rawValue], as: SharingSettings.self)
             try requireGeneration(owner)
-            profile?.mode = reply.mode
-            if mode == .off { clearSharing() }
-            showSetup = false
-            status = "登録方法を「\(mode.title)」に設定しました。"
+            guard reply[source] == mode else { throw SchoolFailure("登録方法を保存できませんでした。もう一度確認してください。") }
+            profile?.settings = reply
+            clearDisabledSharing()
+            setupSource = nil
+            status = "\(source.title)の登録方法を「\(mode.title)」に設定しました。"
         } catch { if owner == generation { status = error.localizedDescription } }
     }
 
@@ -345,7 +395,7 @@ final class SchoolAI: ObservableObject {
             return
         }
         let owner = generation
-        let allowCandidate = canShare
+        let allowCandidate = canShare(.school)
         let index = thread.turns.count
         thread.turns.append(turn)
         thread.draft = ""
@@ -361,9 +411,9 @@ final class SchoolAI: ObservableObject {
                 try requireGeneration(owner)
                 threads[serial]?.turns[index].answer = result.answer
                 threads[serial]?.turns[index].state = .complete
-                if allowCandidate, canShare, let receipt = result.receipt, let completed = threads[serial]?.turns[index] {
-                    receipts[turn.id] = CandidateOrigin(receipt: receipt, serial: serial, context: context)
-                    Task { await makeCandidate(completed, serial: serial, context: context, personal: false) }
+                if allowCandidate, canShare(.school), let receipt = result.receipt, let completed = threads[serial]?.turns[index] {
+                    origins[turn.id] = CandidateOrigin(source: .school, authorization: receipt, serial: serial, context: context)
+                    Task { await makeCandidate(completed) }
                 }
             } catch {
                 guard generation == owner else { return }
@@ -374,37 +424,53 @@ final class SchoolAI: ObservableObject {
         }
     }
 
-    func makeCandidate(_ turn: ChatTurn, serial: String, context: String, personal: Bool) async {
-        guard eligible, canShare, turn.state == .complete else { return }
+    /// Capture consent when the question is sent, independently of the currently displayed problem.
+    func personalCompletion(serial: String, context: String) -> ((ChatTurn) -> Void)? {
+        guard canShare(.personal), let revision = profile?.settings.personalRevision else { return nil }
+        let owner = generation
+        return { [weak self] turn in
+            guard let self, self.generation == owner, self.canShare(.personal), turn.state == .complete,
+                  self.profile?.settings.personalRevision == revision else { return }
+            self.origins[turn.id] = CandidateOrigin(source: .personal, authorization: revision.uuidString, serial: serial, context: context)
+            Task { await self.makeCandidate(turn) }
+        }
+    }
+
+    func makeCandidate(_ turn: ChatTurn) async {
+        guard let origin = origins[turn.id], canShare(origin.source), turn.state == .complete else { return }
         if let current = sharing[turn.id] {
             guard case .failed = current else { return }
-        }
-        var fields: [String: Any] = ["turn_id": turn.id.uuidString, "source": personal ? "personal" : "school",
-                                    "serial": serial, "context": context, "prompt": turn.question, "answer": turn.answer]
-        if personal {
-            guard personalShareable.contains(turn.id) else { return }
-            fields["personal_opt_in"] = true
-        }
-        else {
-            guard let origin = receipts[turn.id], origin.serial == serial, origin.context == context else { return }
-            fields["receipt"] = origin.receipt
         }
         let owner = generation
         sharing[turn.id] = .working
         do {
+            var fields: [String: Any] = ["turn_id": turn.id.uuidString, "source": origin.source.rawValue,
+                                         "serial": origin.serial, "context": origin.context,
+                                         "prompt": turn.question, "answer": turn.answer]
+            if origin.source == .personal {
+                // Check remote consent without sending the private turn. The Worker then repeats
+                // the revision check atomically with claiming and publishing the candidate.
+                let current = try await fetchProfile(initial: false, prompt: false)
+                try requireGeneration(owner)
+                guard current, canShare(.personal), profile?.settings.personalRevision?.uuidString == origin.authorization else {
+                    sharing[turn.id] = QASharing.none
+                    return
+                }
+                fields["personal_revision"] = origin.authorization.lowercased()
+            } else { fields["receipt"] = origin.authorization }
             struct Reply: Decodable { let status: String; let item: StudyQA? }
             let reply = try await post("candidate", fields, as: Reply.self)
             try requireGeneration(owner)
-            guard canShare else { return }
+            guard origins[turn.id] != nil, canShare(origin.source) else { return }
             switch (reply.status, reply.item) {
-            case ("published", let item?) where !personal:
+            case ("published", let item?):
                 sharing[turn.id] = .published(item)
                 publicRevision += 1
             case ("pending", let item?): sharing[turn.id] = .pending(item)
             default: sharing[turn.id] = .none as QASharing
             }
         } catch {
-            if owner == generation, canShare { sharing[turn.id] = .failed(error.localizedDescription) }
+            if owner == generation, origins[turn.id] != nil, canShare(origin.source) { sharing[turn.id] = .failed(error.localizedDescription) }
         }
     }
 

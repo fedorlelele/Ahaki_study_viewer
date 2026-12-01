@@ -263,7 +263,7 @@ public final class StudyChat: ObservableObject {
 
     /// Capture the question, account and transcript together before starting network work.
     @discardableResult
-    public func send(problemID: String, context: String) -> UUID? {
+    public func send(problemID: String, context: String, onCompletion: ((ChatTurn) -> Void)? = nil) -> UUID? {
         let key = threadKey(problemID)
         guard !isBusy, canAsk, let registration = key.registration,
               var thread = conversations[key], !context.isEmpty else { return nil }
@@ -307,6 +307,7 @@ public final class StudyChat: ObservableObject {
                 try Task.checkCancellation()
                 conversations[key]?.turns[index].answer = answer
                 conversations[key]?.turns[index].state = .complete
+                if let completed = conversations[key]?.turns[index] { onCompletion?(completed) }
             } catch {
                 let message = Task.isCancelled ? "回答を中止しました。" : error.localizedDescription
                 conversations[key]?.turns[index].state = .interrupted(message)

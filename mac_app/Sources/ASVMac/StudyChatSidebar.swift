@@ -277,9 +277,7 @@ struct StudyChatSidebar: View {
                 Text(message)
                 Button("質問を入力欄に戻す") { draft.wrappedValue = turn.question }.disabled(!draft.wrappedValue.isEmpty)
             case .complete:
-                if school.canShare {
-                    TurnSharingView(turn: turn, serial: problem.id, context: context, personal: !school.useSchool)
-                }
+                if school.canShare(school.useSchool ? .school : .personal) { TurnSharingView(turn: turn) }
             }
         }
     }
@@ -294,7 +292,9 @@ struct StudyChatSidebar: View {
         guard !busy else { return }
         stopReading()
         if school.useSchool { school.send(problem.id, context: context) }
-        else if let id = chat.send(problemID: problem.id, context: context) { school.allowPersonalCandidate(id) }
+        else {
+            _ = chat.send(problemID: problem.id, context: context, onCompletion: school.personalCompletion(serial: problem.id, context: context))
+        }
     }
 }
 
