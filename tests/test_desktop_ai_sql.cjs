@@ -132,3 +132,66 @@ test('desktop school AI: database privacy, per-account consent, publication and 
     });
   } finally { await db.close(); }
 });
+
+test('school AI monthly budget reservations, reconciliation, month rollover and legacy adoption', async () => {
+  const db = new PGlite();
+  const migration = file => readFileSync(join(__dirname,'../workers/sql',file),'utf8');
+  const owner = randomUUID(), other = randomUUID();
+  const model = 'gpt-5.4-mini-2026-03-17';
+  async function reserve(user = owner, kind = 'chat', turn = randomUUID(), requestedModel = model) {
+    return (await db.query(`insert into desktop_ai_usage(user_id,turn_id,kind,model,status,billing_state)
+      values($1,$2,$3,$4,'started','reserved') returning id`,[user,turn,kind,requestedModel])).rows[0].id;
+  }
+  const finish = (id,state,status,input=0,cached=0,output=0) => db.query(`update desktop_ai_usage
+    set billing_state=$2,status=$3,input_tokens=$4,cached_tokens=$5,output_tokens=$6 where id=$1`,
+    [id,state,status,input,cached,output]);
+  const budget = async id => (await db.query('select amount_usd::float8 as amount, closed_at is null as open from desktop_ai_budget_ledger where id=$1',[id])).rows[0];
+  try {
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users(id uuid primary key,email text)');
+    await db.exec(migration('desktop_ai.sql'));
+    await db.query('insert into auth.users(id) values($1),($2)',[owner,other]);
+    const legacy = (await db.query("insert into desktop_ai_usage(user_id,turn_id,kind,model,status) values($1,gen_random_uuid(),'chat','old','complete') returning id",[owner])).rows[0].id;
+    const knownLegacy = (await db.query("insert into desktop_ai_usage(user_id,turn_id,kind,model,status,created_at) values($1,gen_random_uuid(),'chat','gpt-5.4-mini','complete',now()-interval '1 month') returning id",[owner])).rows[0].id;
+    for (let i=0; i<2; i++) await db.exec(migration('desktop_ai_budget.sql'));
+    assert.deepEqual(await budget(knownLegacy),{amount:0.673728,open:false});
+    assert.deepEqual(await budget(legacy),{amount:60,open:false});
+    await assert.rejects(reserve(),{code:'PT429'});
+    await assert.rejects(reserve(owner,'chat',randomUUID(),'gpt-5.4-mini'),{code:'PT503'});
+    for (const role of ['anon','authenticated','service_role']) {
+      const access = (await db.query("select has_table_privilege($1,'desktop_ai_budget_ledger','update') as writes",[role])).rows[0];
+      assert.equal(access.writes,false);
+    }
+    // The earlier Worker did not mark an insert as budget-aware, even with a dated model.
+    await assert.rejects(db.query("insert into desktop_ai_usage(user_id,turn_id,kind,model,status) values($1,gen_random_uuid(),'chat',$2,'started')",[owner,model]),{code:'PT503'});
+    // Reconcile verified legacy costs. Leave room for exactly one chat.
+    await db.query('update desktop_ai_budget_ledger set amount_usd=0 where id=$1',[knownLegacy]);
+    await db.query('update desktop_ai_budget_ledger set amount_usd=$1 where id=$2',[59.663136,legacy]);
+    const attempts = await Promise.allSettled([reserve(),reserve(other)]);
+    assert.equal(attempts.filter(a=>a.status==='fulfilled').length,1);
+    assert.equal(attempts.find(a=>a.status==='rejected').reason.code,'PT429');
+    const id = attempts.find(a=>a.status==='fulfilled').value;
+    assert.deepEqual(await budget(id),{amount:0.336864,open:true});
+    await assert.rejects(reserve(other,'candidate'),{code:'PT429'});
+    await finish(id,'metered','failed',100,20,25); // Incomplete reasoning output is still billable.
+    assert.deepEqual(await budget(id),{amount:0.000174,open:false});
+    const cand = await reserve(other,'candidate');
+    assert.deepEqual(await budget(cand),{amount:0.309216,open:true});
+    await finish(cand,'rejected','failed');
+    assert.deepEqual(await budget(cand),{amount:0,open:false});
+
+    // Prior closed months expire; a prior open request still consumes this month's funds.
+    await db.exec("update desktop_ai_budget_ledger set opened_at=now()-interval '2 months',closed_at=now()-interval '1 month'");
+    const turn = randomUUID();
+    const unknown = await reserve(owner,'chat',turn);
+    await finish(unknown,'unconfirmed','failed');
+    await db.query("update desktop_ai_budget_ledger set opened_at=now()-interval '2 months' where id=$1",[unknown]);
+    const retry = await reserve(owner,'chat',turn);
+    assert.deepEqual(await budget(unknown),{amount:0.336864,open:true});
+    await finish(retry,'unmetered','complete');
+    assert.deepEqual(await budget(retry),{amount:0.336864,open:false});
+    await db.query('delete from auth.users where id=$1',[owner]);
+    assert.deepEqual(await budget(unknown),{amount:0.336864,open:true});
+    await db.exec("insert into desktop_ai_budget_ledger values(gen_random_uuid(),now(),now(),59.10,false)");
+    await assert.rejects(reserve(other),{code:'PT429'});
+  } finally { await db.close(); }
+});
