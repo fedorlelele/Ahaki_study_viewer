@@ -65,6 +65,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const auth = {alice, outside, administrator};
   const providerCalls = [];
   let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false;
+  let redirectResponse = false;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
     const url = new URL(input);
@@ -88,7 +89,9 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         const body = JSON.parse(options.body);
         providerCalls.push(body);
         assert.equal(options.headers.Authorization, 'Bearer school-fixture');
+        assert.equal(options.redirect, 'manual');
         assert.equal(body.store,false);
+        if (redirectResponse) return Response.redirect('https://redirect.invalid', 307);
         if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
         return json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:{input_tokens:90,output_tokens:12}});
       }
@@ -229,6 +232,9 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal((await personalCandidate(automaticPersonal.personal_revision)).status,'none');
     const afterOff = await invoke('/desktop-ai/session');
     assert.equal(afterOff.mode,'off'); assert.equal(afterOff.personal_mode,'off');
+    redirectResponse = true;
+    assert.equal((await invoke('/desktop-ai/chat',chatInput(),'alice',503)).code,'upstream_unavailable');
+    redirectResponse = false;
     budget = true;
     const stopped = await invoke('/desktop-ai/chat',chatInput(),'alice',429);
     assert.equal(stopped.code,'budget_exhausted');

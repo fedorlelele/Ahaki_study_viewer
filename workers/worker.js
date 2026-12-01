@@ -5635,7 +5635,7 @@ async function desktopGenerate(env, {user, turn, kind, payload, usageFields}) {
   let data;
   try {
     const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(100000),
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(100000),
       headers: { Authorization: "Bearer " + env.DESKTOP_OPENAI_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({...payload, model:model.id, store:false, reasoning:effort === "auto" ? undefined : {effort}})
     });
