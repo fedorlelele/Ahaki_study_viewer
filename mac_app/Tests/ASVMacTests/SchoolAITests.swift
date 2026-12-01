@@ -119,8 +119,17 @@ private actor SchoolWorkerFixture {
             if denyPublicBearer, publicBearer != nil {
                 return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!)
             }
-            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "A01-001")
-            payload = ["items": [item]]
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(query.first { $0.name == "serial" }?.value, "A01-001")
+            let collection = try XCTUnwrap(query.first { $0.name == "collection" }?.value)
+            let beginner = (1...5).map { ["id": "existing-\($0)", "question": "教材の質問\($0)", "answer": "教材の回答", "source": "existing"] }
+            let shared: [[String: Any]] = [["id": "Q1", "question": "短い質問", "answer": "短い回答",
+                                           "source": "shared", "can_withdraw": publicBearer != nil]]
+            switch collection {
+            case "beginner": payload = ["items": legacy ? beginner + shared : beginner]
+            case "community": payload = ["items": legacy ? beginner + shared : shared]
+            default: throw URLError(.badURL)
+            }
         default: throw URLError(.badURL)
         }
         return (try JSONSerialization.data(withJSONObject: payload),
@@ -379,7 +388,7 @@ private actor SchoolWorkerFixture {
         let (school, worker) = setup()
         await school.signIn(email: "student@st.spec.ed.jp", password: "example")
         await worker.disableMember()
-        let items = try await school.publicQA("A01-001")
+        let items = try await school.publicQA("A01-001", collection: .community)
         XCTAssertEqual(items.first?.answer, "短い回答")
         let bearer = await worker.publicBearer
         XCTAssertNil(bearer)
@@ -400,11 +409,27 @@ private actor SchoolWorkerFixture {
         XCTAssertThrowsError(try SchoolAI.chatMessages([], question: String(repeating: "長", count: 60001)))
     }
 
-    func testGuestReadsQAWithoutToken() async throws {
+    func testGuestReadsBothCollectionsWithoutToken() async throws {
         let (school, worker) = setup()
-        let items = try await school.publicQA("A01-001")
-        XCTAssertEqual(items.map(\.question), ["短い質問"])
+        let beginner = try await school.publicQA("A01-001", collection: .beginner)
+        let shared = try await school.publicQA("A01-001", collection: .community)
+        XCTAssertEqual(beginner.map(\.question), (1...5).map { "教材の質問\($0)" })
+        XCTAssertEqual(shared.map(\.question), ["短い質問"])
+        XCTAssertEqual(shared.first?.can_withdraw, false)
         let bearer = await worker.publicBearer
         XCTAssertNil(bearer)
+    }
+
+    func testMemberKeepsCollectionsSeparateWithALegacyWorker() async throws {
+        let (school, worker) = setup()
+        await worker.useLegacyWorker()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        let beginner = try await school.publicQA("A01-001", collection: .beginner)
+        let bearer = await worker.publicBearer
+        XCTAssertNil(bearer)
+        XCTAssertEqual(beginner.map(\.source), Array(repeating: "existing", count: 5))
+        let shared = try await school.publicQA("A01-001", collection: .community)
+        XCTAssertEqual(shared.map(\.source), ["shared"])
+        XCTAssertEqual(shared.first?.can_withdraw, true)
     }
 }

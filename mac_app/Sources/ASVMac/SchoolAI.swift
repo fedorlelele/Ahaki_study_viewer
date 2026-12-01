@@ -62,6 +62,17 @@ struct SchoolProfile: Decodable {
     }
 }
 
+enum StudyQACollection: String {
+    case beginner, community
+
+    var title: String { self == .beginner ? "やさしいQ&A" : "みんなのQ&A" }
+
+    // Older Workers return both collections even when the client asks for only one.
+    func includes(_ item: StudyQA) -> Bool {
+        item.source == (self == .beginner ? "existing" : "shared")
+    }
+}
+
 struct StudyQA: Decodable, Identifiable {
     let id: String
     let question: String
@@ -554,19 +565,19 @@ final class SchoolAI: ObservableObject {
         return result.status
     }
 
-    func publicQA(_ serial: String) async throws -> [StudyQA] {
+    func publicQA(_ serial: String, collection: StudyQACollection) async throws -> [StudyQA] {
         struct Reply: Decodable { let items: [StudyQA] }
         let owner = generation
-        let access = session == nil ? nil : try? await token()
+        let access = collection == .community && session != nil ? try? await token() : nil
         try Task.checkCancellation()
-        let query = [URLQueryItem(name: "serial", value: serial)]
+        let query = [URLQueryItem(name: "serial", value: serial), URLQueryItem(name: "collection", value: collection.rawValue)]
         let reply: Reply
         do { reply = try await client().desktopAI("desktop-ai/qa", token: access, query: query, as: Reply.self) }
         catch let error as DesktopAIError where access != nil && [401, 403].contains(error.status) {
             try Task.checkCancellation()
-            return try await client().desktopAI("desktop-ai/qa", query: query, as: Reply.self).items
+            reply = try await client().desktopAI("desktop-ai/qa", query: query, as: Reply.self)
         }
         if access != nil { try requireGeneration(owner) }
-        return reply.items
+        return reply.items.filter(collection.includes)
     }
 }

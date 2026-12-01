@@ -1,7 +1,7 @@
 import ASVChat
 import SwiftUI
 
-private let audience = "登録したQ&Aは、ログインしていない人を含め、Mac版・Windows版を使うすべての人が読めます。共有するのは短い質問と回答だけです。氏名や元の会話は掲載されません。"
+private let audience = "「みんなのQ&A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版を使うすべての人が読めます。共有するのは短い質問と回答だけです。氏名や元の会話は掲載されません。"
 
 struct SchoolAccountControls: View {
     @EnvironmentObject private var school: SchoolAI
@@ -14,7 +14,7 @@ struct SchoolAccountControls: View {
             if let session = school.session {
                 Text(verbatim: session.email).textSelection(.enabled)
                 if school.eligible {
-                    Text("やさしいQ&Aへの登録").accessibilityAddTraits(.isHeader)
+                    Text("みんなのQ&Aへの登録").accessibilityAddTraits(.isHeader)
                     ForEach(SharingSource.allCases) { source in
                         Button(source.title + "で質問したときの登録方法　" + (school.profile?.settings[source]?.title ?? "未設定") + "　変更…") {
                             editingSource = source
@@ -117,8 +117,8 @@ struct TurnSharingView: View {
 
     private var candidateAnnouncement: String? {
         switch school.sharing[turn.id] {
-        case .pending: return "やさしいQ&Aの登録候補があります。"
-        case .published: return "やさしいQ&Aに登録しました。"
+        case .pending: return "みんなのQ&Aの登録候補があります。"
+        case .published: return "みんなのQ&Aに登録しました。"
         default: return nil
         }
     }
@@ -132,7 +132,7 @@ struct TurnSharingView: View {
                 Text(reason)
                 Button("Q&A候補の作成を再試行") { makeCandidate() }
             case .pending(let item):
-                Text("やさしいQ&Aへの登録候補").bold().accessibilityAddTraits(.isHeader)
+                Text("みんなのQ&Aへの登録候補").bold().accessibilityAddTraits(.isHeader)
                 Text(audience)
                 QAContent(item: item)
                 HStack {
@@ -140,7 +140,7 @@ struct TurnSharingView: View {
                     Button("見送る") { decide(item, "dismiss") }
                 }.disabled(working)
             case .published(let item):
-                Text("やさしいQ&Aに登録しました。")
+                Text("みんなのQ&Aに登録しました。")
                 DisclosureGroup("登録内容を見る", isExpanded: $reviewing) { QAContent(item: item) }
                     .disclosureGroupStyle(FullWidthDisclosureStyle())
             case nil:
@@ -182,6 +182,7 @@ private struct QAContent: View {
 
 struct PublicStudyQA: View {
     let serial: String
+    let collection: StudyQACollection
     @EnvironmentObject private var school: SchoolAI
     @State private var expanded = false
     @State private var items = [StudyQA]()
@@ -200,16 +201,16 @@ struct PublicStudyQA: View {
                 } else if !loaded {
                     ProgressView("Q&Aを読み込み中")
                 } else if items.isEmpty {
-                    Text("この問題にはまだQ&Aがありません。")
+                    Text("この問題にはまだ「\(collection.title)」の項目がありません。")
                 }
                 ForEach(items) { item in
                     QAContent(item: item)
-                    if item.can_withdraw == true || item.mine == true, school.currentAccount != nil {
+                    if collection == .community, item.can_withdraw == true || item.mine == true, school.currentAccount != nil {
                         Button("このQ&Aを取り下げる") { withdrawing = item }.disabled(isWithdrawing)
                     }
                 }
             }.padding(.vertical, 8)
-        } label: { Text("やさしいQ&A") }
+        } label: { Text(collection.title) }
         .disclosureGroupStyle(FullWidthDisclosureStyle())
         .task(id: "\(expanded)-\(serial)-\(school.currentAccount ?? "")-\(school.publicRevision)-\(retry)") {
             guard expanded else { return }
@@ -217,7 +218,7 @@ struct PublicStudyQA: View {
             items = []
             error = ""
             do {
-                let next = try await school.publicQA(serial)
+                let next = try await school.publicQA(serial, collection: collection)
                 try Task.checkCancellation()
                 items = next
                 loaded = true
