@@ -17,7 +17,9 @@ create table if not exists public.desktop_ai_settings (
 alter table public.desktop_ai_settings
   alter column mode drop not null,
   add column if not exists personal_mode text check (personal_mode in ('auto','review','off')),
-  add column if not exists personal_revision uuid;
+  add column if not exists personal_revision uuid,
+  add column if not exists preferred_provider text not null default 'school'
+    check (preferred_provider in ('school','personal'));
 
 -- No transcript or account credential is stored. One row per upstream attempt.
 create table if not exists public.desktop_ai_usage (
@@ -111,6 +113,14 @@ end $$;
 create or replace function public.desktop_ai_set_mode(p_user uuid,p_mode text)
 returns jsonb language sql set search_path=public,pg_temp as $$
   select desktop_ai_set_provider_mode(p_user,'school',p_mode)
+$$;
+
+-- Switch which account answers without granting or changing publication consent.
+create or replace function public.desktop_ai_set_provider(p_user uuid,p_provider text)
+returns jsonb language sql set search_path=public,pg_temp as $$
+  insert into desktop_ai_settings(user_id,preferred_provider) values (p_user,p_provider)
+    on conflict (user_id) do update set preferred_provider=excluded.preferred_provider
+    returning jsonb_build_object('preferred_provider',preferred_provider)
 $$;
 
 -- A legacy personal request was explicitly selected by its author for preview.
@@ -217,12 +227,12 @@ begin
   return desktop_ai_candidate_result(r);
 end $$;
 
-revoke execute on function public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
+revoke execute on function public.desktop_ai_set_provider(uuid,text),public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
   public.desktop_ai_consent(uuid,text,boolean),public.desktop_ai_candidate_result(public.desktop_ai_qa),
   public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean),
   public.desktop_ai_finish_candidate(uuid,uuid,uuid,uuid,text,text),
   public.desktop_ai_decide(uuid,uuid,text,boolean),public.desktop_ai_question_key(text) from public,anon,authenticated;
-grant execute on function public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
+grant execute on function public.desktop_ai_set_provider(uuid,text),public.desktop_ai_set_mode(uuid,text),public.desktop_ai_set_provider_mode(uuid,text,text),
   public.desktop_ai_consent(uuid,text,boolean),public.desktop_ai_candidate_result(public.desktop_ai_qa),
   public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid),public.desktop_ai_begin_candidate(uuid,uuid,text,text,uuid,boolean),
   public.desktop_ai_finish_candidate(uuid,uuid,uuid,uuid,text,text),

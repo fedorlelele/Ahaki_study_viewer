@@ -74,14 +74,19 @@ async function checkDesktopSharing(session, page) {
   const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
   await session.evaluate(({BrowserWindow}, original) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const school = {connected:true, verified:true, eligible:true, userId:'demo',email:'demo@example.test',mode:null,personalMode:null,personalSettingsAvailable:true};
-    const state = {...original, provider:'school', signedIn:true, canAsk:true, activeAccountId:'school:demo',
-      threadScope:'school:demo', school};
+    const school = {...original.school,connected:false,eligible:false,mode:null,personalMode:null,personalSettingsAvailable:true};
+    const state = {...original,provider:'personal',school};
     const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
     const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
     globalThis.asvSmokePublication = [];
     const updateTurn = () => contents.send('chat:changed',{type:'turn',accountId:state.activeAccountId,problemId:'A01-001',turn});
     contents.ipc.handle('chat:request',(_e,name,payload) => {
+      if (name === 'schoolSendCode') school.otpEmail = payload.email.trim().toLowerCase();
+      if (name === 'schoolVerifyCode') {
+        if (payload.code.normalize('NFKC') !== '012345' || payload.email !== school.otpEmail || payload.remember !== false) throw new Error('OTP fixture mismatch');
+        Object.assign(school,{connected:true,eligible:true,verified:true,userId:'demo',email:school.otpEmail,otpEmail:''});
+        Object.assign(state,{provider:'school',signedIn:true,canAsk:true,activeAccountId:'school:demo',threadScope:'school:demo',modelId:'school-model',effort:'low'});
+      }
       if (name === 'schoolSettings') school[payload.source === 'personal' ? 'personalMode' : 'mode'] = payload.mode;
       if (name === 'provider') {
         state.provider = payload.id; state.activeAccountId = 'personal:demo'; state.threadScope = 'personal:demo';
@@ -101,18 +106,34 @@ async function checkDesktopSharing(session, page) {
     contents.send('chat:changed',{type:'state',state});
   },previous);
   try {
+    await page.locator('#chat-school-settings').click();
+    assert.equal(await page.locator('#school-remember').isChecked(),false);
+    await page.locator('#school-email').fill('demo@st.spec.ed.jp');
+    await page.locator('#school-code-send').press('Enter');
+    const code = page.getByRole('textbox',{name:'メールの確認コード（数字6桁）'});
+    await code.waitFor();
+    assert.equal(await code.evaluate(el => el === document.activeElement),true);
+    await page.getByRole('button',{name:'確認コードを再送する'}).press('Enter');
+    await code.fill('０１２３４５');
+    await code.press('Enter');
     await page.locator('#sharing-dialog[open]').waitFor();
+    assert.equal(await page.locator('#school-code').inputValue(),'');
     assert.equal(await page.locator('#sharing-mode').inputValue(),'auto');
     assert.match(await page.locator('#sharing-explanation').innerText(),/全利用者/);
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
-    await page.locator('#chat-provider').selectOption('personal');
+    assert.match(await page.locator('#chat-school-model').textContent(),/school-model.*低/);
+    assert.ok(await page.locator('#chat-models').isHidden());
+    await page.getByRole('combobox',{name:'質問に使うAI'}).selectOption('personal');
     await page.locator('#sharing-dialog[open]').waitFor();
     assert.match(await page.locator('#sharing-title').innerText(),/個人のChatGPT/);
     assert.match(await page.locator('#sharing-disclosure').innerText(),/学校のAIに送/);
     await page.locator('#sharing-mode').selectOption('review');
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#chat-provider').inputValue(),'personal');
+    await page.locator('#settings-close').press('Enter');
+    assert.ok(await page.locator('#chat-models').isVisible());
     await page.locator('#chat-prompt').fill('元の質問');
     await page.locator('#chat-prompt').press('Enter');
     const field = page.getByRole('textbox',{name:'公開候補の質問',exact:true});

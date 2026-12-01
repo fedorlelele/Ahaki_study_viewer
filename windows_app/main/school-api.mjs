@@ -34,6 +34,7 @@ export function schoolStore(directory, safeStorage) {
 export function createSchoolAPI({store, fetchImpl = fetch}) {
   let session = null, renewal = null, loadError = ''
   try { session = store.load() } catch (error) { loadError = error.message }
+  let persistent = Boolean(session), authVersion = 0, pendingEmail = ''
   let access = '', expires = 0
   let lifetime = new AbortController()
   async function json(url, options) {
@@ -45,7 +46,10 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     }
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      const message = url.startsWith(worker) ? data.message : null
+      let message = url.startsWith(worker) ? data?.message : null
+      if (url.endsWith('/verify')) message = '確認コードが違うか、有効期限が切れています。最新のメールにある6桁のコードを入力してください。'
+      if (url.endsWith('/otp')) message = '確認コードを送信できません。メールアドレスと接続を確認してください。'
+      if (!url.startsWith(worker) && response.status === 429) message = 'しばらく待ってからもう一度お試しください。'
       const error = new Error(message || (response.status === 400 || response.status === 401 ?
         '学校アカウントのメールアドレスとパスワードを確認して、ログインし直してください。' :
         '学校のサービスを利用できません（HTTP ' + response.status + '）。'))
@@ -54,14 +58,14 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     }
     return data
   }
-  const auth = (grant, body, signal) => json(supabaseURL + '/auth/v1/token?grant_type=' + grant, {
+  const auth = (path, body, signal) => json(supabaseURL + '/auth/v1/' + path, {
     method:'POST', headers:{apikey:publicKey, 'Content-Type':'application/json'}, body:JSON.stringify(body), signal
   })
   function record(data, expected) {
     const id = data.user?.id
     if (!id || (expected && expected.userId !== id) || !data.access_token || !data.refresh_token) throw new Error('学校アカウントの認証結果を確認できません。')
     const next = {...expected, userId:id, email:data.user.email, refresh:data.refresh_token}
-    store.save(next)
+    if (persistent) store.save(next)
     session = next
     access = data.access_token
     expires = Date.now() + Number(data.expires_in || 0) * 1000
@@ -72,7 +76,7 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     if (access && expires > Date.now() + 60000) return access
     if (!renewal) {
       const before = session, signal = lifetime.signal
-      const promise = auth('refresh_token', {refresh_token:before.refresh}, AbortSignal.any([signal, AbortSignal.timeout(25000)]))
+      const promise = auth('token?grant_type=refresh_token', {refresh_token:before.refresh}, AbortSignal.any([signal, AbortSignal.timeout(25000)]))
         .then(data => {
           signal.throwIfAborted()
           if (session?.userId !== before.userId) throw new Error('学校アカウントが切り替わりました。')
@@ -95,19 +99,54 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
       body:body === undefined ? undefined : JSON.stringify(body), signal:AbortSignal.any(signals)})
   }
   function clear() {
-    store.save(null)
+    if (persistent || loadError) store.save(null)
+    persistent = false
+    ++authVersion
+    pendingEmail = ''
     lifetime.abort()
     lifetime = new AbortController()
     session = null; access = ''; expires = 0; renewal = null; loadError = ''
   }
+  function completeLogin(data, attempt, remember) {
+    if (attempt !== authVersion || session) throw new Error('ログイン操作が切り替わりました。')
+    clear()
+    persistent = remember === true
+    record(data)
+  }
+  function schoolEmail(value) {
+    const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
+    if (!/^[^@\s]+@st\.spec\.ed\.jp$/.test(email)) throw new Error('@st.spec.ed.jp の学校メールアドレスを入力してください。')
+    return email
+  }
   return {
     get saved() { return session },
+    get otpEmail() { return pendingEmail },
     get loadError() { return loadError },
-    async login(email, password) {
+    async sendCode(value) {
+      const email = schoolEmail(value)
+      const attempt = ++authVersion
+      if (session) throw new Error('学校アカウントからログアウトしてください。')
+      if (email !== pendingEmail) pendingEmail = ''
+      await auth('otp', {email, create_user:true}, AbortSignal.timeout(30000))
+      if (attempt !== authVersion || session) throw new Error('確認コードの送信先が切り替わりました。')
+      pendingEmail = email
+    },
+    async verifyCode(value, code, remember = false) {
+      const email = schoolEmail(value)
+      if (session || email !== pendingEmail) throw new Error('入力したメールアドレスに確認コードを送ってください。')
+      const token = typeof code === 'string' ? code.normalize('NFKC').trim() : ''
+      if (!/^[0-9]{6}$/.test(token)) throw new Error('確認コードを6桁の数字で入力してください。')
+      const attempt = ++authVersion
+      const data = await auth('verify', {email,token,type:'email'}, AbortSignal.timeout(30000))
+      if (data?.user?.email?.toLowerCase() !== email || !data?.user?.email_confirmed_at) throw new Error('確認済みの学校メールアドレスを確認できません。')
+      completeLogin(data, attempt, remember)
+    },
+    async login(email, password, remember = false) {
+      if (session) throw new Error('学校アカウントからログアウトしてください。')
       if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) throw new Error('学校のメールアドレスとパスワードを入力してください。')
-      const data = await auth('password', {email:email.trim(), password}, AbortSignal.timeout(30000))
-      clear()
-      record(data)
+      const attempt = ++authVersion
+      const data = await auth('token?grant_type=password', {email:email.trim(), password}, AbortSignal.timeout(30000))
+      completeLogin(data, attempt, remember)
     },
     async profile() {
       const profile = await request('/session')
@@ -118,7 +157,8 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     remember(prefs) {
       if (!session) return
       const next = {...session, ...prefs}
-      store.save(next); session = next
+      if (persistent) store.save(next)
+      session = next
     },
     clear, request
   }

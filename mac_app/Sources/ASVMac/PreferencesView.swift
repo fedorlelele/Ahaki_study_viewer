@@ -4,6 +4,7 @@ struct PreferencesView: View {
     @EnvironmentObject private var study: StudySession
     @EnvironmentObject private var settings: Preferences
     @EnvironmentObject private var speech: Narrator
+    @EnvironmentObject private var school: SchoolAI
     @State private var editing: StudyAction?
 
     var body: some View {
@@ -69,6 +70,7 @@ struct PreferencesView: View {
                 }
             }.formStyle(.grouped).tabItem { Label("学習データ", systemImage: "arrow.triangle.2.circlepath") }
             Form {
+                Section { QuestionProviderPicker().task { await school.reloadProfile(prompt: false) } }
                 Section("ASVの学校アカウント") { SchoolAccountControls() }
                 Section("個人のChatGPT") { AccountControls() }
             }.formStyle(.grouped).tabItem { Label("AI質問", systemImage: "bubble.left.and.bubble.right") }

@@ -10,6 +10,21 @@ private actor SchoolWorkerFixture {
     var personalRevision: UUID?
     var legacy = false
     func useLegacyWorker() { legacy = true }
+    var provider = "school"
+    var eligible = true
+    var codeEmails: [String] = []
+    var receivedCodes: [String] = []
+    var refreshes = 0
+
+    func configureAccount(_ provider: String = "school", eligible: Bool = true) {
+        self.provider = provider
+        self.eligible = eligible
+    }
+
+    func authReply(expires: Int = 3600, refresh: String = "test-refresh") -> [String: Any] {
+        ["access_token": "student-token", "refresh_token": refresh, "expires_in": expires,
+         "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
+    }
 
     func setPersonalMode(_ mode: String) {
         if personalMode != mode { personalRevision = UUID() }
@@ -34,20 +49,47 @@ private actor SchoolWorkerFixture {
         let payload: [String: Any]
         let item = ["id": "Q1", "question": "短い質問", "answer": "短い回答"]
         switch url.path {
+        case "/auth/v1/otp":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
+            XCTAssertTrue(body?["create_user"] as? Bool == true)
+            codeEmails.append(try XCTUnwrap(body?["email"] as? String))
+            return (Data(), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        case "/auth/v1/verify":
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
+            XCTAssertEqual(body?["email"] as? String, codeEmails.last)
+            XCTAssertEqual(body?["type"] as? String, "email")
+            let code = try XCTUnwrap(body?["token"] as? String)
+            receivedCodes.append(code)
+            if code != "012345" {
+                return (Data(#"{"error_code":"otp_expired","msg":"Token has expired"}"#.utf8),
+                        HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+            }
+            payload = authReply(expires: 10)
         case "/auth/v1/token":
             XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "public-key")
-            XCTAssertEqual(body?["password"] as? String, "example")
-            payload = ["access_token": "student-token", "refresh_token": "test-refresh", "expires_in": 3600,
-                       "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
+            if url.query == "grant_type=refresh_token" {
+                XCTAssertEqual(body?["refresh_token"] as? String, "test-refresh")
+                refreshes += 1
+                payload = authReply(refresh: "rotated-refresh")
+            } else {
+                XCTAssertEqual(body?["password"] as? String, "example")
+                payload = authReply()
+            }
         case "/desktop-ai/session":
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer student-token")
-            payload = settings.merging(["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": true,
-                       "models": [["id": "model-a", "efforts": ["auto", "low"]]], "default_model": "model-a",
-                       "default_effort": "auto"]) { _, fresh in fresh }
+            var profile = settings.merging(["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": eligible,
+                      "models": [["id": "model-a", "efforts": ["auto", "low"]]], "default_model": "model-a",
+                      "default_effort": "auto"]) { _, fresh in fresh }
+            if !legacy { profile["preferred_provider"] = provider }
+            payload = profile
+        case "/desktop-ai/provider":
+            provider = try XCTUnwrap(body?["provider"] as? String)
+            payload = ["preferred_provider": provider]
         case "/desktop-ai/chat":
             let history = try XCTUnwrap(body?["messages"] as? [[String: String]])
             XCTAssertEqual(history.last?["role"], "user")
-            XCTAssertEqual(body?["model"] as? String, "model-a")
+            XCTAssertNil(body?["model"])
+            XCTAssertNil(body?["effort"])
             payload = ["answer": "学校の回答", "receipt": "receipt"]
         case "/desktop-ai/settings":
             if body?["source"] as? String == "personal" {
@@ -86,14 +128,80 @@ private actor SchoolWorkerFixture {
 }
 
 @MainActor final class SchoolAITests: XCTestCase {
-    private func setup() -> (SchoolAI, SchoolWorkerFixture) {
+    private func setup(load: () throws -> SchoolSession? = { nil }, save: @escaping (SchoolSession?) throws -> Void = { _ in }) -> (SchoolAI, SchoolWorkerFixture) {
         let fixture = SchoolWorkerFixture()
         let service = StudyWebService(pages: URL(string: "https://pages.invalid")!,
                                       database: URL(string: "https://db.invalid/rest/v1")!, publishableKey: "public-key",
                                       rules: URL(fileURLWithPath: "/unused"), aiWorker: URL(string: "https://worker.invalid")!) {
             try await fixture.handle($0)
         }
-        return (SchoolAI(service: service, load: { nil }, save: { _ in }), fixture)
+        return (SchoolAI(service: service, load: load, save: save), fixture)
+    }
+
+    func testEmailCodeBindsAddressAndKeepsSessionInMemoryThroughRefresh() async {
+        var saved: [SchoolSession?] = []
+        let (school, worker) = setup(save: { saved.append($0) })
+        await school.requestCode(to: "student@other.st.spec.ed.jp")
+        await school.requestCode(to: "student@st.spec.ed.jp.example")
+        XCTAssertNil(school.codeDestination)
+        await school.requestCode(to: " Student@ST.SPEC.ED.JP ")
+        XCTAssertEqual(school.codeDestination, "student@st.spec.ed.jp")
+        await school.verifyCode("123456", remember: false)
+        XCTAssertNil(school.session)
+        XCTAssertTrue(school.status.contains("再送"))
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        await school.verifyCode("０１２３４５", remember: false)
+        XCTAssertEqual(school.session?.refresh, "rotated-refresh")
+        XCTAssertNil(school.codeDestination)
+        XCTAssertTrue(school.eligible)
+        let emails = await worker.codeEmails, codes = await worker.receivedCodes
+        XCTAssertEqual(emails, ["student@st.spec.ed.jp", "student@st.spec.ed.jp"])
+        XCTAssertEqual(codes, ["123456", "012345"])
+        school.signOut()
+        XCTAssertTrue(saved.compactMap { $0 }.isEmpty)
+        XCTAssertNil(school.session)
+    }
+
+    func testRememberedCodeSessionRestoresAndLogOutClearsKeychain() async {
+        var stored: SchoolSession?
+        let (school, _) = setup(save: { stored = $0 })
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        school.cancelCode()
+        await school.verifyCode("012345", remember: true)
+        XCTAssertNil(stored)
+        await school.requestCode(to: "student@st.spec.ed.jp")
+        await school.verifyCode("012345", remember: true)
+        XCTAssertEqual(stored?.refresh, "rotated-refresh")
+        let (restored, _) = setup(load: { stored }, save: { stored = $0 })
+        await restored.restore()
+        XCTAssertTrue(restored.eligible)
+        restored.signOut()
+        XCTAssertNil(stored)
+        XCTAssertNil(restored.session)
+    }
+
+    func testSchoolProviderSelectionPersistsSeparatelyFromSharingAndModelSettings() async {
+        let (school, worker) = setup()
+        await worker.configureAccount("personal")
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        XCTAssertFalse(school.useSchool)
+        XCTAssertEqual(school.profile?.default_model, "model-a")
+        XCTAssertEqual(school.profile?.default_effort, "auto")
+        await school.selectSchool(true)
+        let persisted = await worker.provider
+        XCTAssertEqual(persisted, "school")
+        XCTAssertNil(school.profile?.settings.school)
+        await worker.configureAccount("personal")
+        school.setDraft("質問", "A01-001")
+        school.send("A01-001", context: "問題")
+        for _ in 0..<300 where school.answeringProblem != nil { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(school.turns("A01-001").last?.state, .complete)
+        await school.reloadProfile()
+        XCTAssertFalse(school.useSchool)
+        await worker.configureAccount("school", eligible: false)
+        await school.reloadProfile()
+        await school.selectSchool(true)
+        XCTAssertFalse(school.useSchool)
     }
 
     func testStudentDefaultAndRegistrationRequiresAcknowledgement() async throws {
@@ -133,7 +241,7 @@ private actor SchoolWorkerFixture {
         let (school, worker) = setup()
         await school.signIn(email: "student@st.spec.ed.jp", password: "example")
         await school.saveMode(.off, for: .school)
-        school.selectSchool(false)
+        await school.selectSchool(false)
         XCTAssertEqual(school.setupSource, .personal)
         XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
         for mode in [SharingMode.review, .auto] {

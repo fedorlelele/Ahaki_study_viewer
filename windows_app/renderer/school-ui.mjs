@@ -82,7 +82,7 @@ export function mountSchool(window, invoke, receive) {
     selectedSource = source
     prompted.add(source)
     get('sharing-title').textContent = name + 'のやさしいQ&A登録'
-    get('sharing-label').textContent = name + 'での登録方法'
+    get('sharing-label').textContent = name + 'で質問したときの登録方法'
     get('sharing-disclosure').textContent = personal
       ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
       : '設定後の学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。'
@@ -99,6 +99,11 @@ export function mountSchool(window, invoke, receive) {
     const wasVerified = info.verified
     info = state.school || {}
     provider = state.provider || 'school'
+    const picker = get('school-provider'), schoolOption = picker.options[0]
+    schoolOption.disabled = !info.eligible
+    schoolOption.hidden = !info.eligible
+    picker.value = info.eligible ? provider : 'personal'
+    picker.disabled = !info.eligible || !!state.busy
     get('school-signin').hidden = !!info.connected
     get('school-connected').hidden = !info.connected
     get('school-identity').textContent = info.email || ''
@@ -106,7 +111,15 @@ export function mountSchool(window, invoke, receive) {
     get('school-sharing-open').disabled = !info.eligible
     get('personal-sharing-open').disabled = !info.eligible || !info.personalSettingsAvailable
     get('school-signout').disabled = state.busy
-    get('school-signin').querySelector('button').disabled = state.busy
+    for (const control of get('school-signin').querySelectorAll('input,button')) control.disabled = !!state.busy
+    if (info.connected) {
+      get('school-email').value = ''
+      get('school-code').value = ''
+      get('school-password').value = ''
+      get('school-remember').checked = false
+      get('school-password-options').open = false
+    }
+    showCodeForm()
     if (wasUser !== info.userId) {
       prompted.clear()
       if (dialog.open) dialog.close()
@@ -156,12 +169,38 @@ export function mountSchool(window, invoke, receive) {
   window.addEventListener('asv:qa-changed',event => {
     if (event.detail === problem && publicQA.open) void refreshItems()
   })
-  get('school-signin').addEventListener('submit', async event => {
+  function showCodeForm() {
+    const email = get('school-email').value.trim().toLowerCase()
+    const waiting = !!info.otpEmail && info.otpEmail === email && !info.connected
+    get('school-code-form').hidden = !waiting
+    if (!waiting) get('school-code').value = ''
+    get('school-code-destination').textContent = waiting ? email + ' に送信した最新のコードを入力してください。' : ''
+    get('school-code-send').textContent = waiting ? '確認コードを再送する' : '確認コードをメールで受け取る'
+  }
+  get('school-email').addEventListener('input',showCodeForm)
+  get('school-code-request').addEventListener('submit',async event => {
     event.preventDefault()
+    get('school-code').value = ''
+    if (await action('schoolSendCode',{email:get('school-email').value}) && !get('school-code-form').hidden) get('school-code').focus()
+  })
+  get('school-code-form').addEventListener('submit',async event => {
+    event.preventDefault()
+    const field = get('school-code'), code = field.value
+    field.value = ''
+    const ok = await action('schoolVerifyCode',{email:get('school-email').value,code,remember:get('school-remember').checked})
+    if (!ok && !get('school-code-form').hidden) field.focus()
+  })
+  get('school-password-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    if (!get('school-email').reportValidity()) return
     const field = get('school-password'), password = field.value
     field.value = ''
-    await action('schoolLogin',{email:get('school-email').value,password})
+    await action('schoolLogin',{email:get('school-email').value,password,remember:get('school-remember').checked})
   })
+  get('school-provider').addEventListener('change', async event => {
+    if (!await action('provider',{id:event.target.value})) get('school-provider').value = provider
+  })
+  get('settings-open').addEventListener('click',() => { if (info.connected) void action('schoolRefresh',{}) })
   get('school-sharing-open').onclick = () => present('school')
   get('personal-sharing-open').onclick = () => present('personal')
   get('school-signout').onclick = () => action('schoolLogout',{})

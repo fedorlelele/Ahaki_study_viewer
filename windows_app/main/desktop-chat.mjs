@@ -17,21 +17,18 @@ export function createDesktopChat(options) {
   const makePersonal = options.makePersonal ?? createChatService
   let personal, personalState = blank, profile = null, route = school.saved?.route || 'school'
   let operation = null, authBusy = false, syncing = null, closed = false, status = school.loadError || ''
-  let generation = 0, settingVersion = 0, modelChoice = null, effortChoice, outgoingOrigin
+  let generation = 0, settingVersion = 0, outgoingOrigin
   const histories = new Map(), annotations = new Map(), personalOrigins = new Map()
 
   function scope() { return school.saved?.userId || '' }
   function identity() { return schoolRoute() ? 'school:' + scope() : personalState.activeAccountId }
   function schoolRoute() { return Boolean(scope() && route === 'school' && profile?.eligible !== false) }
   function state() {
-    const models = (profile?.models || []).map(m => ({id:m.id, name:m.id, efforts:(m.efforts || []).filter(e => e !== 'auto')}))
-    const selected = models.find(m => m.id === modelChoice) || models.find(m => m.id === profile?.default_model) || models[0]
-    const effort = effortChoice === undefined ? profile?.default_effort : effortChoice
-    const base = schoolRoute() ? {...blank, models, modelId:selected?.id || null, effort:selected?.efforts.includes(effort) ? effort : null,
+    const base = schoolRoute() ? {...blank, modelId:profile?.default_model || null, effort:profile?.default_effort || 'auto',
       activeAccountId:identity(), signedIn:profile?.eligible === true, canAsk:profile?.eligible === true, busy:!!operation, answeringProblemId:operation?.problemId || null} : personalState
     return {...base, busy:!!base.busy || authBusy, provider:schoolRoute() ? 'school' : 'personal',
       school:{connected:!!scope(), verified:!!profile, eligible:profile?.eligible === true, email:profile?.email || school.saved?.email || '', userId:scope(),
-        mode:profile?.mode ?? null, personalMode:profile?.personal_mode ?? null,
+        otpEmail:school.otpEmail || '', mode:profile?.mode ?? null, personalMode:profile?.personal_mode ?? null,
         personalSettingsAvailable:!!profile && Object.hasOwn(profile, 'personal_revision') && Object.hasOwn(profile, 'personal_mode'), busy:authBusy, status},
       threadScope:JSON.stringify([scope(),schoolRoute() ? 'school' : 'personal', identity()]),
       status:schoolRoute() ? status : base.status}
@@ -76,11 +73,22 @@ export function createDesktopChat(options) {
     syncing = work
     return work
   }
+  async function restoreProvider() {
+    const current = generation, version = settingVersion
+    await refresh()
+    if (generation !== current || version !== settingVersion || operation || personalState.busy || !profile) return
+    const preferred = profile.eligible ? profile.preferred_provider : 'personal'
+    if (['school','personal'].includes(preferred) && route !== preferred) {
+      route = preferred
+      rememberSelection()
+      notify()
+    }
+  }
   function thread(serial) {
     if (!histories.has(serial)) histories.set(serial, [])
     return histories.get(serial)
   }
-  function rememberSelection() { school.remember({modelId:modelChoice, effort:effortChoice, route}) }
+  function rememberSelection() { school.remember({route}) }
   function checkIdle() {
     if (personalState.busy || authBusy || operation) throw new Error('実行中の操作が終わるか、中止してから切り替えてください。')
   }
@@ -141,7 +149,7 @@ export function createDesktopChat(options) {
     }
     const turn = {id:randomUUID(), question:prompt, answer:'', state:'receiving'}
     history.push(turn)
-    const controller = new AbortController(), accountId = identity(), before = state()
+    const controller = new AbortController(), accountId = identity()
     const permitted = sharingEnabled('school')
     operation = {controller, problemId:serial}
     status = ''
@@ -149,8 +157,7 @@ export function createDesktopChat(options) {
     void (async () => {
       let receipt
       try {
-        const result = await school.request('/chat', {signal:controller.signal, body:{serial,context,messages,
-          model:before.modelId, effort:before.effort || 'auto', turn_id:turn.id}})
+        const result = await school.request('/chat', {signal:controller.signal, body:{serial,context,messages,turn_id:turn.id}})
         controller.signal.throwIfAborted()
         turn.answer = required(result.answer); turn.state = 'complete'; receipt = result.receipt
       } catch (error) { turn.state = 'interrupted'; turn.error = controller.signal.aborted ? '回答を中止しました。' : error.message }
@@ -165,20 +172,27 @@ export function createDesktopChat(options) {
         personalState = await personal.handle('state')
         break
       case 'schoolRefresh':
-        await refresh(); break
+        if (!authBusy && !operation && !personalState.busy) await restoreProvider(); break
+      case 'schoolSendCode':
+      case 'schoolVerifyCode':
       case 'schoolLogin':
       case 'schoolLogout': {
         checkIdle()
         authBusy = true; notify()
         try {
-          if (action === 'schoolLogin') {
-            if (scope()) throw new Error('学校アカウントを切り替えるには、先にログアウトしてください。')
-            await school.login(payload.email,payload.password)
-          } else school.clear()
-          profile = null; syncing = null; status = ''; route = 'school'; modelChoice = null; effortChoice = undefined
+          if (action !== 'schoolLogout' && scope()) throw new Error('学校アカウントを切り替えるには、先にログアウトしてください。')
+          if (action === 'schoolSendCode') {
+            await school.sendCode(payload.email)
+            status = 'メールに届いた6桁の確認コードを入力してください。'
+            break
+          }
+          if (action === 'schoolVerifyCode') await school.verifyCode(payload.email,payload.code,payload.remember)
+          else if (action === 'schoolLogin') await school.login(payload.email,payload.password,payload.remember)
+          else school.clear()
+          profile = null; syncing = null; status = ''; route = 'school'
           startPersonal(); personalState = await personal.handle('state')
-          if (action === 'schoolLogin') {
-            await refresh()
+          if (action !== 'schoolLogout') {
+            await restoreProvider()
             if (!profile) {
               const error = status
               school.clear(); startPersonal(); personalState = await personal.handle('state')
@@ -188,12 +202,22 @@ export function createDesktopChat(options) {
         } finally { authBusy = false; notify() }
         break
       }
-      case 'provider':
+      case 'provider': {
         checkIdle()
         if (!['school','personal'].includes(payload.id) || (payload.id === 'school' && !profile?.eligible)) throw new Error('利用するAIを確認してください。')
-        route = payload.id; if (scope()) rememberSelection()
-        if (scope()) await refresh()
+        authBusy = true; ++settingVersion; notify()
+        try {
+          if (profile?.eligible && Object.hasOwn(profile,'preferred_provider')) {
+            const result = await school.request('/provider',{body:{provider:payload.id}})
+            if (result.preferred_provider !== payload.id) throw new Error('使用するAIの設定を保存できません。')
+            profile = {...profile,preferred_provider:result.preferred_provider}
+          }
+          route = payload.id
+          if (scope()) rememberSelection()
+          if (scope()) await refresh()
+        } finally { authBusy = false; notify() }
         break
+      }
       case 'schoolSettings': {
         requireSchool()
         const source = payload.source || 'school'
@@ -262,12 +286,7 @@ export function createDesktopChat(options) {
           else if (action === 'send') await schoolAnswer(payload)
           else if (action === 'models') await refresh()
           else if (action === 'selectModel' || action === 'selectEffort') {
-            requireSchool(); checkIdle()
-            const selected = state()
-            const model = selected.models.find(m => m.id === (action === 'selectModel' ? payload.id : selected.modelId))
-            if (!model || (action === 'selectEffort' && payload.effort && !model.efforts.includes(payload.effort))) throw new Error('モデルとエフォートを確認してください。')
-            modelChoice = model.id; effortChoice = action === 'selectEffort' ? payload.effort : undefined
-            rememberSelection()
+            throw new Error('学校のAIのモデルとエフォートは学校が設定します。')
           } else throw new Error('この操作は個人のChatGPTを選択してから利用してください。')
         } else if (action === 'history') return (await personal.handle(action,payload)).map(decorate)
         else {
@@ -285,7 +304,5 @@ export function createDesktopChat(options) {
     }
     return state()
   }
-  modelChoice = school.saved?.modelId
-  effortChoice = school.saved?.effort
   return {handle, close() { closed = true; operation?.controller.abort(); personal.close() }}
 }

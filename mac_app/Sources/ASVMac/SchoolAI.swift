@@ -16,7 +16,7 @@ enum SharingMode: String, CaseIterable, Codable {
     }
 }
 
-enum SharingSource: String, Identifiable, CaseIterable {
+enum SharingSource: String, Identifiable, CaseIterable, Codable {
     case school, personal
     var id: Self { self }
     var title: String { self == .school ? "学校のAI" : "個人のChatGPT" }
@@ -40,29 +40,24 @@ struct SharingSettings: Decodable {
     subscript(_ source: SharingSource) -> SharingMode? { source == .school ? school : personal }
 }
 
-struct SchoolModel: Decodable, Identifiable {
-    let id: String
-    let efforts: [String]
-}
-
 struct SchoolProfile: Decodable {
     let user_id: String
     let email: String
     let eligible: Bool
     var settings: SharingSettings
-    let models: [SchoolModel]
     let default_model: String?
     let default_effort: String?
+    var preferredProvider: SharingSource?
 
-    private enum CodingKeys: String, CodingKey { case user_id, email, eligible, models, default_model, default_effort }
+    private enum CodingKeys: String, CodingKey { case user_id, email, eligible, default_model, default_effort, preferred_provider }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         user_id = try values.decode(String.self, forKey: .user_id)
         email = try values.decode(String.self, forKey: .email)
         eligible = try values.decode(Bool.self, forKey: .eligible)
-        models = try values.decode([SchoolModel].self, forKey: .models)
         default_model = try values.decodeIfPresent(String.self, forKey: .default_model)
         default_effort = try values.decodeIfPresent(String.self, forKey: .default_effort)
+        preferredProvider = try values.decodeIfPresent(SharingSource.self, forKey: .preferred_provider)
         settings = try SharingSettings(from: decoder)
     }
 }
@@ -80,13 +75,21 @@ struct StudyQA: Decodable, Identifiable {
 @MainActor final class PersonalChatScope: ObservableObject {
     @Published private(set) var chat: StudyChat
     private var subscription: AnyCancellable?
+    private var activity: AnyCancellable?
 
     init(school: SchoolAI, makeChat: @escaping @MainActor (String?) -> StudyChat = { StudyChat(schoolAccount: $0) }) {
         chat = makeChat(school.currentAccount)
-        subscription = school.$session.map { $0?.userID }.removeDuplicates().dropFirst().sink { [weak self] id in
-            self?.chat.retire()
-            self?.chat = makeChat(id)
+        observeActivity(school)
+        subscription = school.$session.map { $0?.userID }.removeDuplicates().dropFirst().sink { [weak self, weak school] id in
+            guard let self, let school else { return }
+            self.chat.retire()
+            self.chat = makeChat(id)
+            self.observeActivity(school)
         }
+    }
+
+    private func observeActivity(_ school: SchoolAI) {
+        activity = chat.$isBusy.sink { [weak school] busy in school?.personalBusy = busy }
     }
 }
 
@@ -165,12 +168,13 @@ final class SchoolAI: ObservableObject {
     @Published private(set) var profile: SchoolProfile?
     @Published private(set) var useSchool = false
     @Published private(set) var changingAccount = false
+    @Published private(set) var codeDestination: String?
+    @Published private(set) var changingProvider = false
+    @Published private(set) var unsavedProvider = false
     @Published private(set) var savingMode = false
     @Published var setupSource: SharingSource?
     @Published private(set) var status = ""
     @Published private(set) var answeringProblem: String?
-    @Published private(set) var model = ""
-    @Published var effort = "auto"
     @Published private var threads = [String: SchoolConversation]()
     @Published private(set) var sharing = [UUID: QASharing]()
     @Published private(set) var publicRevision = 0
@@ -182,6 +186,8 @@ final class SchoolAI: ObservableObject {
     private var generation = UUID()
     private var epoch = 0
     private var started = false
+    private var rememberSession = false
+    fileprivate var personalBusy = false
     private let saveSession: (SchoolSession?) throws -> Void
 
     convenience init() {
@@ -193,6 +199,7 @@ final class SchoolAI: ObservableObject {
         self.saveSession = save
         do {
             session = try load()
+            rememberSession = session != nil
             // A saved school login must not silently send a question on the personal plan while offline.
             useSchool = session != nil
         }
@@ -237,7 +244,7 @@ final class SchoolAI: ObservableObject {
             }
             try requireGeneration(owner)
             guard new.userID == old.userID else { throw SchoolFailure("学校アカウントの接続を確認できません。") }
-            try saveSession(new)
+            if rememberSession { try saveSession(new) }
             session = new
             return new
         }
@@ -245,14 +252,48 @@ final class SchoolAI: ObservableObject {
         return try await task.value.access
     }
 
-    func signIn(email: String, password: String) async {
+    func requestCode(to address: String) async {
+        guard !changingAccount, session == nil else { return }
+        guard let email = StudyWebService.schoolEmail(address) else {
+            status = "学校のメールアドレス（@st.spec.ed.jp）を入力してください。"
+            return
+        }
+        changingAccount = true
+        defer { changingAccount = false }
+        do {
+            try await client().requestSchoolCode(to: email)
+            codeDestination = email
+            status = "確認コードを送りました。最新のメールにある6桁を入力してください。"
+        } catch { status = error.localizedDescription }
+    }
+
+    func cancelCode() {
+        guard !changingAccount else { return }
+        codeDestination = nil
+        status = ""
+    }
+
+    func verifyCode(_ code: String, remember: Bool) async {
+        guard let destination = codeDestination else { return }
+        await authenticate(remember: remember) { try await $0.verifySchoolCode(email: destination, code: code) }
+    }
+
+    func signIn(email: String, password: String, remember: Bool = false) async {
+        await authenticate(remember: remember) {
+            try await $0.schoolSession(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+        }
+    }
+
+    private func authenticate(remember: Bool, using exchange: (StudyWebService) async throws -> SchoolSession) async {
         guard !changingAccount, session == nil else { return }
         changingAccount = true
         defer { changingAccount = false }
         do {
-            let new = try await client().schoolSession(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
-            try saveSession(new)
+            let new = try await exchange(client())
+            if remember { try saveSession(new) }
+            rememberSession = remember
             session = new
+            codeDestination = nil
             useSchool = true
             try await fetchProfile(initial: true, prompt: true)
         } catch { status = error.localizedDescription }
@@ -273,9 +314,10 @@ final class SchoolAI: ObservableObject {
         guard profile.user_id == session?.userID, epoch == version else { return false }
         self.profile = profile
         clearDisabledSharing()
-        if initial || !profile.eligible { useSchool = profile.eligible }
-        if !profile.models.contains(where: { $0.id == model }) {
-            selectModel(profile.default_model ?? profile.models.first?.id ?? "")
+        if !profile.eligible { useSchool = false; unsavedProvider = false }
+        else if !changingProvider, !unsavedProvider, answeringProblem == nil, !personalBusy {
+            if let preferred = profile.preferredProvider { useSchool = preferred == .school }
+            else if initial { useSchool = true }
         }
         if profile.eligible, prompt {
             if profile.settings.school == nil, useSchool { setupSource = .school }
@@ -285,23 +327,36 @@ final class SchoolAI: ObservableObject {
         return true
     }
 
-    func selectSchool(_ use: Bool) {
-        guard session != nil, answeringProblem == nil else { return }
+    func selectSchool(_ use: Bool) async {
+        guard session != nil, answeringProblem == nil, !personalBusy, !changingProvider else { return }
         guard !use || eligible || profile == nil else { return }
         useSchool = use
+        epoch += 1
+        if profile?.preferredProvider != nil {
+            let selected = use ? SharingSource.school : .personal
+            let owner = generation
+            changingProvider = true
+            defer { if owner == generation { changingProvider = false; epoch += 1 } }
+            do {
+                struct Reply: Decodable { let preferred_provider: SharingSource }
+                let reply = try await post("provider", ["provider": selected.rawValue], as: Reply.self)
+                try requireGeneration(owner)
+                guard reply.preferred_provider == selected else { throw SchoolFailure("選択したAIを確認できません。") }
+                profile?.preferredProvider = selected
+                unsavedProvider = false
+                status = "質問に使うAIを「\(selected.title)」に設定しました。"
+            } catch {
+                guard owner == generation else { return }
+                unsavedProvider = true
+                status = "このMacでは「\(selected.title)」を使います。設定をほかの端末に同期できませんでした。"
+            }
+        }
         if use, eligible, profile?.settings.school == nil { setupSource = .school }
         if !use, eligible, profile?.settings.supportsPersonal == true, profile?.settings.personal == nil { setupSource = .personal }
     }
 
-    func selectModel(_ id: String) {
-        model = id
-        let choices = profile?.models.first(where: { $0.id == id })?.efforts ?? []
-        if let value = profile?.default_effort, choices.contains(value) { effort = value }
-        else { effort = choices.first ?? "auto" }
-    }
-
     func signOut() {
-        do { try saveSession(nil) }
+        do { if rememberSession { try saveSession(nil) } }
         catch { status = error.localizedDescription; return }
         generation = UUID()
         epoch += 1
@@ -309,13 +364,16 @@ final class SchoolAI: ObservableObject {
         work?.cancel(); work = nil
         answeringProblem = nil
         session = nil
+        rememberSession = false
+        changingProvider = false
+        unsavedProvider = false
+        codeDestination = nil
         profile = nil
         threads = [:]
         origins.removeAll()
         sharing.removeAll()
         useSchool = false
         setupSource = nil
-        model = ""
         status = ""
     }
 
@@ -342,7 +400,7 @@ final class SchoolAI: ObservableObject {
             profile?.settings = reply
             clearDisabledSharing()
             setupSource = nil
-            status = "\(source.title)の登録方法を「\(mode.title)」に設定しました。"
+            status = "\(source.title)で質問したときの、あなたの登録方法を「\(mode.title)」に設定しました。"
         } catch { if owner == generation { status = error.localizedDescription } }
     }
 
@@ -402,7 +460,7 @@ final class SchoolAI: ObservableObject {
         threads[serial] = thread
         answeringProblem = serial
         let fields: [String: Any] = ["turn_id": turn.id.uuidString, "serial": serial, "context": context,
-                                    "messages": messages, "model": model, "effort": effort]
+                                    "messages": messages]
         work = Task {
             defer { if generation == owner { answeringProblem = nil; work = nil } }
             do {

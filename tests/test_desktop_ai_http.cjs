@@ -58,6 +58,7 @@ async function postgresResponse(db, resource, url, options) {
 
 test('desktop clients: school and personal chat sharing, public reads and budget via Worker and PostgreSQL', async () => {
   const db = new PGlite();
+  const config = {...env, DESKTOP_AI_DEFAULT_EFFORT:'medium'};
   const alice = {id:randomUUID(),email:'student@st.spec.ed.jp',email_confirmed_at:'2026-12-01',app_metadata:{role:'student'}};
   const outside = {id:randomUUID(),email:'learner@example.com',email_confirmed_at:'2026-12-01',app_metadata:{}};
   const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
@@ -102,7 +103,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       headers:{...(user ? {Authorization:'Bearer '+user} : {}), 'Content-Type':'application/json'},
       ...(body === undefined ? {} : {body:JSON.stringify(body)})
     });
-    const response = await ctx.worker.fetch(request, env);
+    const response = await ctx.worker.fetch(request, config);
     const data = await response.json();
     if (fetchError) throw fetchError;
     assert.equal(response.status, expected, path + ' ' + JSON.stringify(data));
@@ -113,15 +114,21 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const proposal = (asked, answer) => ({serial,context:asked.context,prompt:asked.messages.at(-1).content,
     turn_id:asked.turn_id,answer:answer.answer,receipt:answer.receipt,source:'school'});
   try {
-    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key)');
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key, email text)');
     for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
-    await db.query('insert into auth.users values ($1), ($2), ($3)', [alice.id,outside.id,administrator.id]);
+    await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4), ($5,$6)', [alice.id,alice.email,outside.id,outside.email,administrator.id,administrator.email]);
     assert.equal((await publicItems()).length,1);
     const initial = await invoke('/desktop-ai/session');
     assert.equal(initial.eligible,true); // An empty roster is sufficient.
+    assert.equal(initial.preferred_provider,'school');
+    assert.deepEqual(initial.models,[{id:'gpt-5.4-mini',efforts:['medium']}]);
+    assert.equal(initial.default_model,'gpt-5.4-mini');
+    assert.equal(initial.default_effort,'medium');
     assert.equal(initial.mode,null);
     assert.equal(initial.personal_mode,null);
     assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).eligible,false);
+    assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).preferred_provider,'personal');
+    await invoke('/desktop-ai/provider',{provider:'school'},'outside',403);
     await invoke('/desktop-ai/chat',chatInput(),'outside',403);
     await invoke('/desktop-ai/chat',chatInput(),null,401);
     auth.unconfirmed = {...alice, email_confirmed_at:null};
@@ -139,10 +146,26 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       assert.equal((await invoke('/desktop-ai/session',undefined,'school')).eligible,true);
     }
     assert.equal(providerCalls.length,0);
-    const unconfirmed = await invoke('/desktop-ai/chat',chatInput());
+    // Older clients could select another listed model. The school chooses both values on the server.
+    const unconfirmed = await invoke('/desktop-ai/chat',{...chatInput(),model:'gpt-5.4',effort:'high'});
+    assert.equal(unconfirmed.model,'gpt-5.4-mini');
+    assert.equal(providerCalls.at(-1).model,'gpt-5.4-mini');
+    assert.equal(providerCalls.at(-1).reasoning.effort,'medium');
     assert.equal(unconfirmed.receipt,null);
 
+    await invoke('/desktop-ai/provider',{provider:'personal'});
+    assert.equal((await invoke('/desktop-ai/session')).mode,null);
+    assert.equal((await invoke('/desktop-ai/session')).personal_mode,null);
     await invoke('/desktop-ai/settings',{mode:'auto'});
+    assert.equal((await invoke('/desktop-ai/session')).preferred_provider,'personal');
+    auth.secondStudent = {...alice,id:randomUUID(),email:'second@st.spec.ed.jp'};
+    await db.query('insert into auth.users values ($1)', [auth.secondStudent.id]);
+    const second = await invoke('/desktop-ai/session', undefined, 'secondStudent');
+    assert.equal(second.preferred_provider,'school');
+    assert.equal(second.mode,null);
+    assert.equal(second.personal_mode,null);
+    await invoke('/desktop-ai/settings',{source:'school',mode:'off'},'secondStudent');
+    assert.equal((await invoke('/desktop-ai/session')).mode,'auto');
     const asked = chatInput(), answer = await invoke('/desktop-ai/chat',asked);
     assert.ok(answer.receipt);
     await invoke('/desktop-ai/candidate',{...proposal(asked,answer),answer:'異なる回答'},'alice',403);
@@ -184,6 +207,10 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(review.mode,'off');
     assert.equal(review.personal_mode,'review');
     assert.ok(review.personal_revision);
+    await invoke('/desktop-ai/provider',{provider:'school'});
+    const afterSwitch = await invoke('/desktop-ai/session');
+    assert.equal(afterSwitch.personal_revision,review.personal_revision);
+    assert.equal(afterSwitch.preferred_provider,'school');
     // Foundation UUIDs may be serialized in uppercase, PostgreSQL returns lowercase.
     const forReview = await personalCandidate(review.personal_revision.toUpperCase());
     assert.equal(forReview.status,'pending');
@@ -207,9 +234,16 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(stopped.code,'budget_exhausted');
     assert.equal((await publicItems()).length,3);
     await invoke('/admin/desktop_ai_usage',undefined,'alice',403);
+    await invoke('/admin/desktop_ai_usage',undefined,null,401);
+    auth.teacher = {...alice, app_metadata:{role:'teacher'}};
+    await invoke('/admin/desktop_ai_usage',undefined,'teacher',403);
     await invoke('/admin/desktop_ai_usage?from=2026-02-31',undefined,'administrator',400);
     const report = await invoke('/admin/desktop_ai_usage',undefined,'administrator');
     assert.equal(report.users,1); assert.equal(report.questions,2); assert.equal(report.models[0].extractions,4);
+    assert.equal(report.per_user.length,1);
+    assert.equal(report.per_user[0].email,alice.email);
+    assert.equal(report.per_user[0].questions,2); assert.equal(report.per_user[0].extractions,4);
+    assert.ok(!('answer' in report.per_user[0]) && !('prompt' in report.per_user[0]));
   } finally { await db.close(); }
 });
 

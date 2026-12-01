@@ -6,8 +6,6 @@ private let audience = "登録したQ&Aは、ログインしていない人を�
 struct SchoolAccountControls: View {
     @EnvironmentObject private var school: SchoolAI
     @EnvironmentObject private var chat: StudyChat
-    @State private var email = ""
-    @State private var password = ""
     @State private var editingSource: SharingSource?
 
     var body: some View {
@@ -17,7 +15,7 @@ struct SchoolAccountControls: View {
                 if school.eligible {
                     Text("やさしいQ&Aへの登録").accessibilityAddTraits(.isHeader)
                     ForEach(SharingSource.allCases) { source in
-                        Button(source.title + "　" + (school.profile?.settings[source]?.title ?? "未設定") + "　変更…") {
+                        Button(source.title + "で質問したときの登録方法　" + (school.profile?.settings[source]?.title ?? "未設定") + "　変更…") {
                             editingSource = source
                         }
                         .disabled(source == .personal && school.profile?.settings.supportsPersonal != true)
@@ -27,14 +25,7 @@ struct SchoolAccountControls: View {
                 }
                 Button("学校アカウントからログアウト") { school.signOut() }
             } else {
-                Text("確認済みの @st.spec.ed.jp のメールアドレスでASVにログインすると、学校のAIを利用できます。")
-                TextField("ASVのメールアドレス", text: $email).textContentType(.emailAddress)
-                SecureField("ASVのパスワード", text: $password).textContentType(.password)
-                Button(school.changingAccount ? "ログイン中…" : "学校アカウントでログイン") {
-                    let entered = password
-                    password = ""
-                    Task { await school.signIn(email: email, password: entered) }
-                }.disabled(email.isEmpty || password.isEmpty)
+                SchoolLoginForm()
             }
             if !school.status.isEmpty { Text(school.status).textSelection(.enabled) }
         }
@@ -53,7 +44,8 @@ struct SharingSetup: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(source.title + "のやさしいQ&A登録設定").font(settings.font(2, bold: true)).accessibilityAddTraits(.isHeader)
+                Text(source.title + "で質問したときの登録方法").font(settings.font(2, bold: true)).accessibilityAddTraits(.isHeader)
+                Text("あなた自身のQ&A登録方法を選んでください。初めて設定するときは、確定するまで共有しません。")
                 Text(audience)
                 if source == .personal {
                     Text("「自動登録」または「その都度ユーザーが承認」を選ぶと、今後ASVで個人のChatGPTに質問するたびに、その問題とその1往復の質問・回答を学校のAIに送り、共有候補を作ります。")
@@ -81,21 +73,35 @@ struct SharingSetup: View {
     }
 }
 
-struct SchoolModelControl: View {
+struct QuestionProviderPicker: View {
     @EnvironmentObject private var school: SchoolAI
-    @State private var expanded = false
+    @EnvironmentObject private var chat: StudyChat
+
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Picker("回答モデル", selection: Binding(get: { school.model }, set: school.selectModel)) {
-                ForEach(school.profile?.models ?? []) { model in Text(verbatim: model.id).tag(model.id) }
+        let canChoose = school.eligible || (school.currentAccount != nil && school.profile == nil)
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("質問に使うAI", selection: Binding(get: { school.useSchool }, set: { use in
+                Task { await school.selectSchool(use) }
+            })) {
+                if canChoose { Text("学校のAI").tag(true) }
+                Text("個人のChatGPT").tag(false)
             }
-            Picker("エフォート", selection: $school.effort) {
-                ForEach(school.profile?.models.first(where: { $0.id == school.model })?.efforts ?? [], id: \.self) {
-                    Text($0 == "auto" ? "自動" : $0).tag($0)
-                }
+            if school.unsavedProvider {
+                Button("この選択を再度保存") { Task { await school.selectSchool(school.useSchool) } }
             }
-        } label: { Text("モデルとエフォート　" + school.model) }
-        .disclosureGroupStyle(FullWidthDisclosureStyle()).disabled(school.answeringProblem != nil)
+        }
+        .disabled(!canChoose || school.changingProvider || school.changingAccount || chat.isBusy || school.answeringProblem != nil)
+    }
+}
+
+struct SchoolModelInfo: View {
+    @EnvironmentObject private var school: SchoolAI
+    var body: some View {
+        if let model = school.profile?.default_model {
+            let effort = school.profile?.default_effort ?? "auto"
+            Text("学校の回答モデル　" + model + "　エフォート　" + (effort == "auto" ? "自動" : effort))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

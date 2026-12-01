@@ -122,16 +122,31 @@
       </section>
       <section aria-labelledby="school-title">
         <h3 id="school-title">AI質問</h3>
+        <label class="setting-line">質問に使うAI<select id="school-provider"><option value="school">学校のAI</option><option value="personal">個人のChatGPT</option></select></label>
         <p>確認済みの @st.spec.ed.jp メールアドレスのASVアカウントでログインすると、学校のAIを利用できます。</p>
-        <form id="school-signin">
-          <label class="setting-line">学校のメールアドレス<input type="email" id="school-email" required autocomplete="username"></label>
-          <label class="setting-line">ASVのパスワード<input type="password" id="school-password" required autocomplete="current-password"></label>
-          <button type="submit">学校アカウントでログイン</button>
-        </form>
+        <div id="school-signin">
+          <form id="school-code-request">
+            <label class="setting-line">メールアドレス<input type="email" id="school-email" required autocomplete="username"></label>
+            <button type="submit" id="school-code-send">確認コードをメールで受け取る</button>
+          </form>
+          <label class="setting-line"><input type="checkbox" id="school-remember">この端末にログイン状態を保存する</label>
+          <form id="school-code-form" hidden>
+            <p id="school-code-destination"></p>
+            <label class="setting-line">メールの確認コード（数字6桁）<input type="text" id="school-code" required inputmode="numeric" autocomplete="one-time-code" aria-describedby="school-code-destination" spellcheck="false"></label>
+            <button type="submit">確認コードでログイン</button>
+          </form>
+          <details id="school-password-options">
+            <summary>ASVのパスワードでログイン</summary>
+            <form id="school-password-form">
+              <label class="setting-line">ASVのパスワード<input type="password" id="school-password" required autocomplete="current-password"></label>
+              <button type="submit">パスワードでログイン</button>
+            </form>
+          </details>
+        </div>
         <div id="school-connected" hidden>
           <p id="school-identity"></p>
-          <button id="school-sharing-open" type="button">学校のAIのQ&amp;A登録方法</button>
-          <button id="personal-sharing-open" type="button">個人のChatGPTのQ&amp;A登録方法</button>
+          <button id="school-sharing-open" type="button">学校のAIで質問したときのQ&amp;A登録方法</button>
+          <button id="personal-sharing-open" type="button">個人のChatGPTで質問したときのQ&amp;A登録方法</button>
           <button id="school-verify" type="button">学校アカウントの状態を再確認</button>
           <button id="school-signout" type="button">学校アカウントからログアウト</button>
         </div>
@@ -157,7 +172,7 @@
   <dialog id="sharing-dialog" aria-labelledby="sharing-title" aria-describedby="sharing-explanation">
     <div class="dialog-header"><h2 id="sharing-title">やさしいQ&amp;Aへの登録</h2></div>
     <div class="settings-panels">
-      <p id="sharing-explanation">登録されたQ&amp;Aは、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
+      <p id="sharing-explanation">あなた自身の登録方法を選んでください。初めて設定するときは、確定するまで共有しません。登録されたQ&amp;Aは、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
       <p id="sharing-disclosure"></p>
       <label class="setting-line"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
         <option value="auto">自動登録</option><option value="review">その都度ユーザーが承認</option><option value="off">登録しない</option>

@@ -30,13 +30,13 @@ test('desktop school AI: database privacy, per-account consent, publication and 
       [owner, turn, result.lease, revision, question, answer]) };
   };
   try {
-    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key)');
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key, email text)');
     // The prior desktop release stored only a required school mode.
     await db.exec(`create table desktop_ai_settings (
       user_id uuid primary key references auth.users(id) on delete cascade,
       mode text not null check (mode in ('auto','review','off')),
       revision uuid not null default gen_random_uuid())`);
-    await db.query('insert into auth.users values ($1), ($2)', [owner, other]);
+    await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4)', [owner,'first@st.spec.ed.jp',other,'second@st.spec.ed.jp']);
     const original = await one("insert into desktop_ai_settings(user_id,mode) values ($1,'auto') returning revision",[owner]);
     for (let i = 0; i < 2; i++) {
       await db.exec(migration('desktop_ai.sql'));
@@ -121,6 +121,12 @@ test('desktop school AI: database privacy, per-account consent, publication and 
       await insert(owner, 'chat', 'model-a', '2027-01-01T00:00:00Z');
       const report = await rpc('desktop_ai_usage_report($1,$2)', ['2026-12-01','2026-12-31']);
       assert.equal(report.users, 2); assert.equal(report.questions, 2); assert.equal(report.estimated_usd, 0.003);
+      const first = report.per_user.find(entry => entry.user_id === owner);
+      const second = report.per_user.find(entry => entry.user_id === other);
+      assert.equal(first.email,'first@st.spec.ed.jp'); assert.equal(first.questions,1);
+      assert.equal(first.extractions,1); assert.equal(first.input_tokens,80); assert.equal(first.cached_input_tokens,20);
+      assert.equal(first.output_tokens,40); assert.equal(first.estimated_usd,0.002);
+      assert.equal(second.email,'second@st.spec.ed.jp'); assert.equal(second.extractions,0); assert.equal(second.estimated_usd,0.001);
       assert.deepEqual(report.models[0], { model:'model-a', questions:1, extractions:1, input_tokens:80,
         cached_input_tokens:20, output_tokens:40, estimated_usd:0.002 });
     });

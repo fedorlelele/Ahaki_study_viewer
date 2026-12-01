@@ -1,7 +1,7 @@
 import { mountSchool, displaySharing } from './school-ui.mjs'
 import { renderMarkdown, spokenMarkdown } from './chat-markdown.mjs'
 
-const efforts = { none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '非常に高い', max: '最大' }
+const efforts = { auto:'自動', none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '非常に高い', max: '最大' }
 const blank = { accounts: [], activeAccountId: null, signedIn: false, canAsk: false, busy: false,
   models: [], modelId: null, effort: null, loadingModels: false, modelError: '', status: '', answeringProblemId: null }
 
@@ -63,6 +63,7 @@ export function mountChat(window, panel, api) {
       <div id="chat-turns"></div>
     </section>
     <div class="chat-composer">
+      <p id="chat-school-model" tabindex="0" hidden></p>
       <details id="chat-models" hidden><summary id="chat-model-summary">モデルとエフォート</summary>
         <label>回答モデル<select id="chat-model-select"></select></label>
         <label id="chat-effort-row">エフォート（推論の強さ）<select id="chat-effort-select"></select></label>
@@ -146,7 +147,10 @@ export function mountChat(window, panel, api) {
     get('usage').title = 'ChatGPTの利用状況を確認'
     get('cancel-login').hidden = next.school?.busy || !next.busy || !!next.answeringProblemId
     get('state-message').textContent = next.status || ''
-    get('models').hidden = !next.canAsk
+    get('models').hidden = !next.canAsk || isSchool
+    get('school-model').hidden = !isSchool || !next.modelId
+    get('school-model').textContent = isSchool && next.modelId
+      ? '学校指定のモデル ' + next.modelId + '、エフォート ' + (efforts[next.effort] || next.effort || '自動') : ''
     const model = next.models.find(item => item.id === next.modelId)
     const effort = efforts[next.effort] || next.effort || '自動'
     const summary = model ? `${model.name}${model.efforts.length ? ' · ' + effort : ''}` :

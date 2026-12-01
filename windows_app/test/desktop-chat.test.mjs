@@ -8,16 +8,20 @@ import {readFileSync} from 'node:fs'
 import {displaySharing, mountSchool} from '../renderer/school-ui.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
-function fixture(initialMode = null, {legacy = false, eligible = true} = {}) {
+function fixture(initialMode = null, {legacy = false, eligible = true, preferred} = {}) {
   const calls = [], events = [], personalScopes = [], accounts = new Map()
   let mode = initialMode, personalMode = null, revision = null, saved = null
-  const profile = () => ({user_id:saved.userId, email:saved.email, eligible, mode, ...(legacy ? {} : {personal_mode:personalMode,personal_revision:revision}),
+  const profile = () => ({user_id:saved.userId, email:saved.email, eligible, mode, ...(preferred ? {preferred_provider:preferred} : {}), ...(legacy ? {} : {personal_mode:personalMode,personal_revision:revision}),
     models:[{id:'school-model',efforts:['auto','low','high']}],default_model:'school-model',default_effort:'low'})
   const school = {
     get saved() { return saved }, login: async email => { saved = {userId:email,email} },
     clear: () => { saved = null }, remember: prefs => Object.assign(saved,prefs), profile:async () => profile(),
     async request(path, options) {
       calls.push({path,...options})
+      if (path === '/provider') {
+        preferred = options.body.provider
+        return {preferred_provider:preferred}
+      }
       if (path === '/settings') {
         if (options.body.source === 'personal') {
           assert.equal('mode' in options.body,false)
@@ -55,7 +59,7 @@ function fixture(initialMode = null, {legacy = false, eligible = true} = {}) {
   const send = async prompt => { await service.handle('send',{problemId:'A01-001',context:'解説',prompt}); await tick() }
   const history = () => service.handle('history',{problemId:'A01-001'})
   const login = email => service.handle('schoolLogin',{email:email || 'student@example',password:'test'})
-  return {service,calls,events,send,history,login,personalScopes,
+  return {service,calls,events,send,history,login,personalScopes,remoteProvider(value) { preferred = value },
     remote(mode) { personalMode = mode; revision = randomUUID() }}
 }
 
@@ -68,10 +72,12 @@ test('既定は学校のAI、設定未確定・登録オフの会話は候補に
   await send('なぜ？')
   assert.equal(calls.some(c => c.path === '/candidate'),false)
   await service.handle('schoolSettings',{mode:'auto'})
-  await service.handle('selectEffort',{effort:'high'})
+  await assert.rejects(service.handle('selectEffort',{effort:'high'}),/学校が設定/)
+  await assert.rejects(service.handle('selectModel',{id:'school-model'}),/学校が設定/)
   await send('その理由は？')
   assert.deepEqual(calls.filter(c => c.path === '/chat').at(-1).body.messages.map(m => m.content),['なぜ？','学校の答え','その理由は？'])
-  assert.equal(calls.filter(c => c.path === '/chat').at(-1).body.effort,'high')
+  const schoolRequest = calls.filter(c => c.path === '/chat').at(-1).body
+  assert.ok(!('model' in schoolRequest) && !('effort' in schoolRequest))
   assert.equal(calls.filter(c => c.path === '/candidate').length,1)
   assert.equal(calls.at(-1).body.receipt,'school-receipt')
   assert.equal((await history()).at(-1).sharing.status,'published')
@@ -151,6 +157,72 @@ test('学校APIのセッションを更新して並行リクエストに使い�
   await assert.rejects(api.profile)
 })
 
+test('質問に使うAIを復元し、個人のログインが必要なときは学校には送信しない',async () => {
+  const {service,calls,login,send,remoteProvider} = fixture('off',{preferred:'personal'})
+  assert.equal((await login()).provider,'personal')
+  assert.equal((await service.handle('state')).canAsk,false)
+  await assert.rejects(send('個人の質問'))
+  assert.equal(calls.length,0)
+  await service.handle('provider',{id:'school'})
+  assert.deepEqual(calls[0].body,{provider:'school'})
+  assert.equal((await service.handle('state')).provider,'school')
+  remoteProvider('personal')
+  assert.equal((await service.handle('schoolRefresh')).provider,'personal')
+})
+
+test('メールOTPは確認先の照合・全角/先頭ゼロの6桁に対応し、希望したセッションだけ保存する',async () => {
+  const id = randomUUID(), email = 'student@st.spec.ed.jp', calls = [], writes = []
+  let stored = null
+  const api = createSchoolAPI({store:{load:()=>stored,save:value=>{writes.push(value); stored=value}},fetchImpl:async (url,options) => {
+    const body = options.body && JSON.parse(options.body)
+    calls.push({url,body})
+    if (url.endsWith('/otp')) return Response.json({})
+    if (url.endsWith('/verify')) {
+      if (body.token === '111111') return Response.json({error_code:'otp_expired'},{status:403})
+      return Response.json({user:{id,email,email_confirmed_at:'2026-11-01'},access_token:'temporary',refresh_token:'rotatable',expires_in:5})
+    }
+    if (url.includes('refresh_token')) return Response.json({user:{id,email},access_token:'fresh',refresh_token:'rotated',expires_in:3600})
+    return Response.json({user_id:id,eligible:true})
+  }})
+  await assert.rejects(api.sendCode('student@other.example'))
+  assert.equal(calls.length,0)
+  await api.sendCode(' Student@ST.SPEC.ED.JP ')
+  assert.deepEqual(calls[0].body,{email,create_user:true})
+  await assert.rejects(api.verifyCode('other@st.spec.ed.jp','012345'))
+  await assert.rejects(api.verifyCode(email,'12345'))
+  assert.equal(calls.length,1)
+  await assert.rejects(api.verifyCode(email,'111111'),/有効期限/)
+  await api.verifyCode(email,' ０１２３４５ ')
+  assert.deepEqual(calls.at(-1).body,{email,token:'012345',type:'email'})
+  assert.equal(api.otpEmail,'')
+  await api.profile(); api.remember({route:'personal'})
+  assert.deepEqual(writes,[])
+  api.clear()
+  await api.sendCode(email); await api.verifyCode(email,'012345',true)
+  assert.equal(stored.refresh,'rotatable')
+  await api.profile()
+  assert.equal(stored.refresh,'rotated')
+  assert.ok(!JSON.stringify(stored).includes('012345'))
+  api.clear()
+  assert.equal(stored,null)
+})
+
+test('送信先の変更中に完了した以前のOTPではログインしない',async () => {
+  const email = 'first@st.spec.ed.jp', id = randomUUID()
+  let resolveVerify
+  const api = createSchoolAPI({store:{load:()=>null,save(){}},fetchImpl:async url => {
+    if (url.endsWith('/otp')) return Response.json({})
+    return new Promise(resolve => { resolveVerify=() => resolve(Response.json({
+      user:{id,email,email_confirmed_at:'2026-11-01'},access_token:'a',refresh_token:'b',expires_in:3600})) })
+  }})
+  await api.sendCode(email)
+  const first = api.verifyCode(email,'012345')
+  await api.sendCode('second@st.spec.ed.jp')
+  resolveVerify()
+  await assert.rejects(first,/切り替わりました/)
+  assert.equal(api.saved,null); assert.equal(api.otpEmail,'second@st.spec.ed.jp')
+})
+
 test('初回の確認は自動登録を選択し、個人のQ&Aは全文をカーソルで読んでから掲載できる',async () => {
   const html = readFileSync(new URL('../renderer/index.html',import.meta.url),'utf8')
   const {window} = new JSDOM(html)
@@ -165,6 +237,8 @@ test('初回の確認は自動登録を選択し、個人のQ&Aは全文をカ�
   assert.equal(dialog.open,true)
   assert.equal(doc.querySelector('#sharing-mode').value,'auto')
   assert.match(dialog.textContent,/全利用者/)
+  assert.match(dialog.textContent,/あなた自身の登録方法/)
+  assert.match(doc.querySelector('#sharing-label').textContent,/学校のAIで質問したとき/)
   assert.equal(calls.length,0)
   doc.querySelector('#sharing-save').click()
   await tick()
@@ -173,6 +247,7 @@ test('初回の確認は自動登録を選択し、個人のQ&Aは全文をカ�
   ui.showState({provider:'personal',school:{...school,mode:'auto'}})
   assert.ok(dialog.open)
   assert.match(doc.querySelector('#sharing-disclosure').textContent,/個人のChatGPT.*学校のAIに送/)
+  assert.match(doc.querySelector('#sharing-label').textContent,/個人のChatGPTで質問したとき/)
   doc.querySelector('#sharing-mode').value = 'review'
   doc.querySelector('#sharing-save').click()
   await tick()

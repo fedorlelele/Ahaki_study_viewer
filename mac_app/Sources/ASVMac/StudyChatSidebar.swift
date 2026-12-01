@@ -69,7 +69,7 @@ struct StudyChatSidebar: View {
 
     private var providerTitle: String { school.useSchool ? "学校のAI" : "個人のChatGPT" }
     private var canSend: Bool { school.useSchool ? school.eligible : chat.canAsk }
-    private var busy: Bool { chat.isBusy || school.answeringProblem != nil || school.changingAccount }
+    private var busy: Bool { chat.isBusy || school.answeringProblem != nil || school.changingAccount || school.changingProvider }
     private var answeringID: String? { school.useSchool ? school.answeringProblem : chat.answeringProblemID }
     private var context: String { problem.questionText + "\n正答 " + problem.solutionText }
     private var turns: [ChatTurn] { school.useSchool ? school.turns(problem.id) : chat.turns(for: problem.id) }
@@ -113,10 +113,7 @@ struct StudyChatSidebar: View {
             }.font(.system(size: min(20, settings.size))).padding(12)
             Divider()
             if school.eligible || (school.currentAccount != nil && school.profile == nil) {
-                Picker("使用するAI", selection: Binding(get: { school.useSchool }, set: school.selectSchool)) {
-                    Text("学校のAI").tag(true)
-                    Text("個人のChatGPT").tag(false)
-                }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 5)
+                QuestionProviderPicker().padding(.horizontal, 12).padding(.vertical, 5)
             }
             transcript
             Divider()
@@ -194,7 +191,7 @@ struct StudyChatSidebar: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
             if school.useSchool && school.eligible {
-                SchoolModelControl()
+                SchoolModelInfo()
             } else if !school.useSchool && chat.canAsk {
                 Link(settings.size > 28 ? "プラン利用中" : "ChatGPTプラン使用中", destination: usagePage)
                     .font(settings.font(-6)).accessibilityHint("利用状況を開く")
