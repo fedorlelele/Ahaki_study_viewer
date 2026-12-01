@@ -1,0 +1,218 @@
+// Connect the production Worker handlers to the real PostgreSQL consent schema.
+// Only the surrounding hosted services (Auth, PostgREST transport, Pages and OpenAI) are simulated.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const vm = require('node:vm');
+const { randomUUID, webcrypto } = require('node:crypto');
+const { PGlite } = require(process.env.AHAKI_PGLITE_MODULE || '@electric-sql/pglite');
+const workerPath = join(__dirname, '../workers');
+const source = readFileSync(join(workerPath, 'worker.js'), 'utf8').replace('export default {', 'globalThis.worker = {');
+const json = (data, status = 200) => Response.json(data, {status});
+const serial = 'A01-001';
+const problem = {serial,subject:'生理学',stem:'体温が下がる理由はどれか。',choices:['蒸発','吸収'],answer_index:1,
+  answer_indices:[1],answer_text:'蒸発',explanation_latest:'汗の蒸発で体から熱が奪われる。'};
+const env = {SUPABASE_URL:'https://db.invalid',SUPABASE_ANON_KEY:'public-fixture',SUPABASE_SERVICE_KEY:'service-fixture',DESKTOP_OPENAI_KEY:'school-fixture'};
+const identifier = name => {
+  assert.match(name, /^[a-z_]+$/);
+  return '"' + name + '"';
+};
+
+async function postgresResponse(db, resource, url, options) {
+  const body = options.body ? JSON.parse(options.body) : {};
+  const operation = options.method || 'GET';
+  const args = [];
+  function bind(value) { args.push(value); return '$' + args.length; }
+  if (resource.startsWith('rpc/')) {
+    const namedArgs = Object.entries(body).map(([name,value]) => identifier(name) + ' => ' + bind(value));
+    const result = await db.query('select ' + identifier(resource.slice(4)) + '(' + namedArgs.join(',') + ') as result', args);
+    return json(result.rows[0].result);
+  }
+  const table = identifier(resource);
+  if (operation === 'POST') {
+    assert.equal(resource, 'desktop_ai_usage');
+    const cols = Object.keys(body).map(identifier);
+    const vals = Object.values(body).map(bind);
+    await db.query('insert into ' + table + '(' + cols + ') values (' + vals + ')', args);
+    return new Response(null, {status:201});
+  }
+  let sql;
+  if (operation === 'PATCH') {
+    assert.ok(['desktop_ai_usage','desktop_ai_qa'].includes(resource));
+    sql = 'update ' + table + ' set ' + Object.entries(body).map(([key,value]) => identifier(key) + '=' + bind(value)).join(',');
+  } else {
+    const cols = url.searchParams.get('select').split(',').map(identifier);
+    sql = 'select ' + cols.join(',') + ' from ' + table;
+  }
+  const clauses = [];
+  for (const [key,value] of url.searchParams) {
+    if (['select','order','limit','offset'].includes(key)) continue;
+    assert.ok(value.startsWith('eq.'));
+    clauses.push(identifier(key) + '=' + bind(value.slice(3)));
+  }
+  if (clauses.length) sql += ' where ' + clauses.join(' and ');
+  const result = await db.query(sql, args);
+  return operation === 'PATCH' ? new Response(null, {status:204}) : json(result.rows);
+}
+
+test('desktop clients: school and personal chat sharing, public reads and budget via Worker and PostgreSQL', async () => {
+  const db = new PGlite();
+  const alice = {id:randomUUID(),email:'student@st.spec.ed.jp',email_confirmed_at:'2026-12-01',app_metadata:{role:'student'}};
+  const outside = {id:randomUUID(),email:'learner@example.com',email_confirmed_at:'2026-12-01',app_metadata:{}};
+  const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
+  const auth = {alice, outside, administrator};
+  const providerCalls = [];
+  let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false;
+  let fetchError = null;
+  const fetch = async (input, options = {}) => {
+    const url = new URL(input);
+    try {
+      if (url.host === 'db.invalid') {
+        if (url.pathname === '/auth/v1/user') {
+          const user = auth[options.headers.Authorization.slice(7)];
+          return user ? json(user) : json({},401);
+        }
+        const table = url.pathname.slice('/rest/v1/'.length);
+        if (table === 'user_flags' || table === 'question_overrides') return json([]);
+        if (table === 'question_beginner_qa') return json([{items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
+        return await postgresResponse(db, table, url, options);
+      }
+      if (url.host === 'fedorlelele.github.io') {
+        if (url.pathname.endsWith('/questions_manifest.json')) return json({chunks:[{path:'questions/questions_0001.json',first_serial:serial,last_serial:serial}]});
+        if (url.pathname.endsWith('/questions/questions_0001.json')) return json([problem]);
+      }
+      if (url.href === 'https://api.openai.com/v1/responses') {
+        const body = JSON.parse(options.body);
+        providerCalls.push(body);
+        assert.equal(options.headers.Authorization, 'Bearer school-fixture');
+        assert.equal(body.store,false);
+        if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
+        return json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:{input_tokens:90,output_tokens:12}});
+      }
+      throw new Error('Unexpected fixture request: ' + url.origin + url.pathname);
+    } catch (err) { fetchError = err; throw err; }
+  };
+  const ctx = vm.createContext({Request,Response,Headers,URL,URLSearchParams,Date,Intl,atob,btoa,crypto:webcrypto,AbortSignal,TextEncoder,TextDecoder,fetch});
+  vm.runInContext(source, ctx);
+  async function invoke(path, body, user='alice', expected=200) {
+    const request = new Request('https://worker.invalid' + path, {
+      method:body === undefined ? 'GET' : 'POST',
+      headers:{...(user ? {Authorization:'Bearer '+user} : {}), 'Content-Type':'application/json'},
+      ...(body === undefined ? {} : {body:JSON.stringify(body)})
+    });
+    const response = await ctx.worker.fetch(request, env);
+    const data = await response.json();
+    if (fetchError) throw fetchError;
+    assert.equal(response.status, expected, path + ' ' + JSON.stringify(data));
+    return data;
+  }
+  const publicItems = async () => (await invoke('/desktop-ai/qa?serial='+serial,undefined,null)).items;
+  const chatInput = () => ({serial, context:problem.stem, messages:[{role:'user', content:'汗はなぜ体温を下げますか？'}],turn_id:randomUUID()});
+  const proposal = (asked, answer) => ({serial,context:asked.context,prompt:asked.messages.at(-1).content,
+    turn_id:asked.turn_id,answer:answer.answer,receipt:answer.receipt,source:'school'});
+  try {
+    await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key)');
+    for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
+    await db.query('insert into auth.users values ($1), ($2), ($3)', [alice.id,outside.id,administrator.id]);
+    await db.query('insert into desktop_ai_students values ($1)', [alice.id]);
+
+    assert.equal((await publicItems()).length,1);
+    assert.equal((await invoke('/desktop-ai/session')).mode,null);
+    assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).eligible,false);
+    await invoke('/desktop-ai/chat',chatInput(),'outside',403);
+    await invoke('/desktop-ai/chat',chatInput(),null,401);
+    auth.unconfirmed = {...alice, email_confirmed_at:null};
+    auth.otherSchool = {...alice, id:randomUUID()};
+    for (const token of ['unconfirmed','otherSchool']) {
+      assert.equal((await invoke('/desktop-ai/session',undefined,token)).eligible,false);
+      await invoke('/desktop-ai/chat',chatInput(),token,403);
+    }
+    assert.equal(providerCalls.length,0);
+    const unconfirmed = await invoke('/desktop-ai/chat',chatInput());
+    assert.equal(unconfirmed.receipt,null);
+
+    await invoke('/desktop-ai/settings',{mode:'auto'});
+    const asked = chatInput(), answer = await invoke('/desktop-ai/chat',asked);
+    assert.ok(answer.receipt);
+    await invoke('/desktop-ai/candidate',{...proposal(asked,answer),answer:'異なる回答'},'alice',403);
+    nextAnswer = JSON.stringify({eligible:true,question:'汗が体温を下げるのはなぜ？',answer:'汗の蒸発で熱が奪われるためです。'});
+    const automatic = await invoke('/desktop-ai/candidate',proposal(asked,answer));
+    assert.equal(automatic.status,'published');
+    const calls = providerCalls.length;
+    await invoke('/desktop-ai/candidate',proposal(asked,answer));
+    assert.equal(providerCalls.length,calls);
+    const publicItem = (await publicItems()).find(x => x.source === 'shared');
+    assert.equal(publicItem.id,automatic.item.id);
+    for (const field of ['owner_id','email','turn_id','receipt','user_id']) assert.equal(field in publicItem,false);
+    assert.equal(publicItem.mine,false);
+
+    const privateTurn = {serial, context:asked.context, turn_id:randomUUID(), source:'personal',prompt:'追加の疑問',answer:'個人の回答'};
+    const before = providerCalls.length;
+    await invoke('/desktop-ai/candidate',privateTurn,'alice',403);
+    assert.equal(providerCalls.length,before);
+    nextAnswer = JSON.stringify({eligible:true,question:'蒸発とは何ですか？',answer:'液体が気体になることです。'});
+    const draft = await invoke('/desktop-ai/candidate',{...privateTurn, personal_opt_in:true});
+    assert.equal(draft.status,'pending');
+    assert.ok(!(await publicItems()).some(x => x.id === draft.item.id));
+    await invoke('/desktop-ai/decision',{id:draft.item.id,action:'approve'},'outside',403);
+    await invoke('/desktop-ai/decision',{id:draft.item.id,action:'approve'});
+    const published = (await publicItems()).find(x => x.id === draft.item.id);
+    assert.equal(published.question,draft.item.question); assert.equal(published.answer,draft.item.answer);
+
+    await invoke('/desktop-ai/decision',{id:draft.item.id,action:'withdraw'});
+    assert.ok(!(await publicItems()).some(x => x.id === draft.item.id));
+    await invoke('/desktop-ai/settings',{mode:'off'});
+    const beforeOff = providerCalls.length;
+    assert.equal((await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true})).status,'none');
+    assert.equal(providerCalls.length,beforeOff);
+    budget = true;
+    const stopped = await invoke('/desktop-ai/chat',chatInput(),'alice',429);
+    assert.equal(stopped.code,'budget_exhausted');
+    assert.equal((await publicItems()).length,2);
+    await invoke('/admin/desktop_ai_usage',undefined,'alice',403);
+    await invoke('/admin/desktop_ai_usage?from=2026-02-31',undefined,'administrator',400);
+    const report = await invoke('/admin/desktop_ai_usage',undefined,'administrator');
+    assert.equal(report.users,1); assert.equal(report.questions,2); assert.equal(report.models[0].extractions,2);
+  } finally { await db.close(); }
+});
+
+test('the public Q&A editor uses the same booklet, corrections and answer rules as the reader', async () => {
+  const reader = require('../web_app/shared/questions.js');
+  const serial = 'B20-095';
+  // This combination occurs in B20-095; the thirteen answer_none items use
+  // an empty default key for an entirely different reason.
+  const normal = {serial, stem:'試験問題', choices:['一番','二番','三番','四番'], case_text:'症例',
+    answer_variants:{default:[1],braille:[1,2]}, answer_indices:[1], answer_index:1, answer_none:false,
+    answer_notes:['採点上の注記','（点字：１．２．）'], explanation_latest:'最新の通常解説',
+    override_updated_at:'2026-10-10T00:00:00Z'};
+  const edits = [
+    [normal, null],
+    [normal, {updated_at:'2026-10-09T00:00:00Z',answer_index:4,explanation:'旧版'}],
+    [normal, {updated_at:'2026-10-11T00:00:00Z',case_text:'最新症例',answer_indices:[2,3],explanation:'更新版'}],
+    [normal, {updated_at:'2026-10-11T00:00:00Z',answer_none:true}],
+    [{...normal,answer_variants:{default:[]},answer_indices:[],answer_none:true,answer_index:null}, null],
+    [{...normal,answer_variants:undefined,answer_indices:[],answer_index:4}, null],
+  ];
+  for (const [base, change] of edits) {
+    const fetch = async input => {
+      const url = new URL(input);
+      if (url.pathname.endsWith('/questions_manifest.json'))
+        return json({chunks:[{first_serial:serial,last_serial:serial,path:'questions/questions_0016.json'}]});
+      if (url.pathname.endsWith('/questions/questions_0016.json')) return json([base]);
+      assert.equal(url.pathname,'/rest/v1/question_overrides');
+      return json(change ? [change] : []);
+    };
+    const ctx = vm.createContext({fetch});
+    vm.runInContext(source,ctx);
+    const official = await ctx.desktopCanonicalQuestion(env,serial);
+    const merged = reader.applyQuestionOverride(base,change);
+    assert.deepEqual(Array.from(official.answers.default),reader.getAnswerIndices(merged));
+    assert.deepEqual(Object.keys(official.answers),['default']);
+    assert.equal(official.answer_none,Boolean(merged.answer_none));
+    assert.equal(official.answer_label,merged.answer_none ? 'なし（全員正解）' : reader.formatAnswerLabel(merged));
+    assert.equal(official.answer_notes,reader.getAnswerNote(merged));
+    assert.equal(official.explanation,merged.explanation_latest);
+    assert.equal(official.case_text,merged.case_text);
+  }
+});

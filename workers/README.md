@@ -1,5 +1,46 @@
 # Cloudflare Workers 管理API / Gemini中継
 
+## デスクトップ版の学校AIを有効にする
+
+1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、続いて `workers/sql/desktop_ai_usage_report.sql` を適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
+2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
+3. 本校の対象者を下記の方法で登録する。18歳未満の生徒については、学校で保護者の同意を確認してから利用資格を付ける。利用者は、Web版でも使用できる確認済みの学校メールアドレスとASVパスワードでログインする。
+4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」を開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
+5. ASV専用プロジェクトの月額上限を後日 **60 USD** にする。OpenAIのプロジェクト設定の「Limits」で金額を指定し、上限到達時の停止を有効にする。両OSの学校チャット、学校AIと個人ChatGPTからのQ&A候補作成が同じ枠を使用する。上限反映の時間差で少額超過する場合がある。[OpenAIの支出上限](https://developers.openai.com/api/docs/guides/spend-limits)
+
+### 学校の利用資格
+
+初期設定は確認済みの `@st.spec.ed.jp` と本校名簿の両方を照合する。学校で確認済みの生徒のメールに置き換えて、Supabase SQL Editorで次を実行すると登録された件数を確認できる。
+
+```sql
+insert into public.desktop_ai_students (user_id)
+select id from auth.users
+where lower(email) in ('student@example.invalid') and email_confirmed_at is not null
+  and split_part(lower(email), '@', 2) = 'st.spec.ed.jp'
+on conflict (user_id) do nothing
+returning user_id;
+```
+
+卒業・転出時などは該当する `user_id` の行を名簿から削除する。ドメインを本校だけが使い、対象年齢に応じた同意も学校側で確認済みの場合のみ、Worker設定 `DESKTOP_AI_MEMBERSHIP=domain` を指定すると名簿の照合を省略できる。
+
+### 学校のモデルとエフォート
+
+既定の回答モデルは `gpt-5.4-mini` で、生徒は `gpt-5.4` にも切り替えられる。エフォートは両モデルとも `auto`、`low`、`medium`、`high` から選ぶ。学校のカタログを変更するには、Workerの `DESKTOP_AI_MODELS` に以下の形のJSON配列を設定する。先頭のモデルを初期選択とQ&A候補作成に使用する。見積単価は100万トークンあたりの米ドルで、運用モデルに合わせて更新する。回答の初期エフォートを変更するときは `DESKTOP_AI_DEFAULT_EFFORT` に対象モデルが対応する値を指定する。
+
+```json
+[{"id":"gpt-5.4-mini","efforts":["auto","low","medium","high"],"input_usd":0.75,"cached_usd":0.075,"output_usd":4.5}]
+```
+
+### 利用状況と掲載の管理
+
+管理者は次の集計をSQL Editorで実行できる。両端の日付を含み、対象期間はUTC。利用人数は期間内に学校APIの処理を完了した人数、質問数は学校チャットで完了した回答数。候補作成は別に数える。入力トークンにはキャッシュ済み入力が含まれる。費用は設定モデルの単価を使った推計で、請求の確定額はASV専用プロジェクトの利用明細で確認する。
+
+```sql
+select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026-12-31'));
+```
+
+同じ集計はASV管理者の認証付き `GET /admin/desktop_ai_usage?from=2026-12-01&to=2026-12-31` からも取得できる。日付を省略すると当月の初日から当日まで。公開済みQ&Aは、掲載者本人またはASV管理者が認証付き `POST /desktop-ai/decision` に `{"id":"対象Q&AのUUID","action":"withdraw"}` を送ると取り下げられる。
+
 ## 役割
 - `/admin/*` : 管理API（権限管理・監査ログ）
 - `/ai/*` : Gemini API中継
