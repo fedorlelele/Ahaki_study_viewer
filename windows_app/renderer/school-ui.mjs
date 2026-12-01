@@ -52,7 +52,8 @@ export function displaySharing(document, area, {turn, state, act}) {
   if (sharing?.status === 'withdrawn') { message('取り下げました。'); return }
   if (!enabled) return
   if (sharing?.status === 'pending' && sharing.item) {
-    message('公開候補です。以下の質問と回答は登録するとデスクトップ版の全利用者が読めます。')
+    const audience = sharing.item.web_share === true && sharing.item.web_share_revision ? 'Web版・Mac版・Windows版' : 'Mac版・Windows版'
+    message('この内容で登録すると、ログインしていない人を含む' + audience + 'の全利用者が読めます。')
     area.append(readingField(document, '公開候補の質問',sharing.item.question),readingField(document, '公開候補の回答',sharing.item.answer))
     button('この内容で登録する','decideCandidate',{decision:'approve'})
     button('見送る','decideCandidate',{decision:'dismiss'})
@@ -87,10 +88,18 @@ export function mountSchool(window, invoke, receive) {
       ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
       : '設定後の学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。'
     get('sharing-mode').value = (personal ? info.personalMode : info.mode) || 'auto'
+    get('sharing-web').checked = (personal ? info.personalWeb : info.schoolWeb) === true
+    updateWebControl()
     get('sharing-status').textContent = ''
     dialog.showModal()
     get('sharing-mode').focus()
   }
+  function updateWebControl() {
+    const field = get('sharing-web')
+    field.disabled = !info.webSettingsAvailable || get('sharing-mode').value === 'off'
+    if (field.disabled) field.checked = false
+  }
+  get('sharing-mode').addEventListener('change',updateWebControl)
   async function action(name, args, report = 'school-status') {
     try { receive(await invoke(name,args)); return true }
     catch (error) { get(report).textContent = errorText(error); return false }
@@ -126,7 +135,9 @@ export function mountSchool(window, invoke, receive) {
       wasUser = info.userId
       refreshCommunity()
     } else if (wasVerified !== info.verified) refreshCommunity()
-    if ((provider === 'personal' ? info.personalMode : info.mode) == null && !prompted.has(provider)) present(provider)
+    const personal = provider === 'personal'
+    const needsWebConsent = info.webSettingsAvailable && (personal ? info.personalWeb : info.schoolWeb) == null
+    if (((personal ? info.personalMode : info.mode) == null || needsWebConsent) && !prompted.has(provider)) present(provider)
   }
   function mountCollection(panel) {
     const collection = panel.dataset.collection
@@ -219,7 +230,9 @@ export function mountSchool(window, invoke, receive) {
   get('sharing-save').onclick = async () => {
     if (submitted) return
     submitted = true; get('sharing-save').disabled = true
-    try { if (await action('schoolSettings',{source:selectedSource,mode:get('sharing-mode').value},'sharing-status')) dialog.close() }
+    const settings = {source:selectedSource,mode:get('sharing-mode').value}
+    if (info.webSettingsAvailable) settings.webShare = get('sharing-web').checked
+    try { if (await action('schoolSettings',settings,'sharing-status')) dialog.close() }
     finally { submitted = false; get('sharing-save').disabled = false }
   }
   get('sharing-close').onclick = () => dialog.close()

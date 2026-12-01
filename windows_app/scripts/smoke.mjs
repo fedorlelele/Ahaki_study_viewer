@@ -74,7 +74,7 @@ async function checkDesktopSharing(session, page) {
   const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
   await session.evaluate(({BrowserWindow}, original) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const school = {...original.school,connected:false,eligible:false,mode:null,personalMode:null,personalSettingsAvailable:true};
+    const school = {...original.school,connected:false,eligible:false,mode:null,personalMode:null,personalSettingsAvailable:true,webSettingsAvailable:true,schoolWeb:null,personalWeb:null};
     const state = {...original,provider:'personal',school};
     const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
     const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
@@ -87,14 +87,17 @@ async function checkDesktopSharing(session, page) {
         Object.assign(school,{connected:true,eligible:true,verified:true,userId:'demo',email:school.otpEmail,otpEmail:''});
         Object.assign(state,{provider:'school',signedIn:true,canAsk:true,activeAccountId:'school:demo',threadScope:'school:demo',modelId:'school-model',effort:'low'});
       }
-      if (name === 'schoolSettings') school[payload.source === 'personal' ? 'personalMode' : 'mode'] = payload.mode;
+      if (name === 'schoolSettings') {
+        school[payload.source === 'personal' ? 'personalMode' : 'mode'] = payload.mode;
+        school[payload.source === 'personal' ? 'personalWeb' : 'schoolWeb'] = payload.webShare;
+      }
       if (name === 'provider') {
         state.provider = payload.id; state.activeAccountId = 'personal:demo'; state.threadScope = 'personal:demo';
       }
       if (name === 'history') return turn.sharing && state.provider === 'personal' ? [turn] : [];
       if (name === 'send' && state.provider === 'personal' && school.personalMode === 'review') {
         globalThis.asvSmokePublication.push('candidate');
-        turn.sharing = {status:'pending',item}; updateTurn();
+        turn.sharing = {status:'pending',item:{...item,web_share:school.personalWeb,web_share_revision:school.personalWeb ? 'example-revision' : null}}; updateTurn();
       }
       if (name === 'decideCandidate') {
         globalThis.asvSmokePublication.push(payload.decision);
@@ -121,6 +124,7 @@ async function checkDesktopSharing(session, page) {
     assert.equal(await page.locator('#school-code').inputValue(),'');
     assert.equal(await page.locator('#sharing-mode').inputValue(),'auto');
     assert.match(await page.locator('#sharing-explanation').innerText(),/全利用者/);
+    assert.equal(await page.locator('#sharing-web').isChecked(),false);
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
     assert.match(await page.locator('#chat-school-model').textContent(),/school-model.*低/);
@@ -130,6 +134,9 @@ async function checkDesktopSharing(session, page) {
     assert.match(await page.locator('#sharing-title').innerText(),/個人のChatGPT/);
     assert.match(await page.locator('#sharing-disclosure').innerText(),/学校のAIに送/);
     await page.locator('#sharing-mode').selectOption('review');
+    assert.equal(await page.locator('#sharing-web').isChecked(),false);
+    await page.locator('#sharing-web').press('Space');
+    assert.equal(await page.locator('#sharing-web').isChecked(),true);
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
     assert.equal(await page.locator('#chat-provider').inputValue(),'personal');
@@ -137,6 +144,7 @@ async function checkDesktopSharing(session, page) {
     assert.ok(await page.locator('#chat-models').isVisible());
     await page.locator('#chat-prompt').fill('元の質問');
     await page.locator('#chat-prompt').press('Enter');
+    await page.getByText(/この内容で登録すると、ログインしていない人を含むWeb版・Mac版・Windows版/).waitFor();
     const field = page.getByRole('textbox',{name:'公開候補の質問',exact:true});
     assert.equal(await field.inputValue(),'共有する質問ですか？');
     await field.focus();
