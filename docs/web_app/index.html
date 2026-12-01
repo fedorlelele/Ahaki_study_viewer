@@ -8009,7 +8009,7 @@
           qaSection.appendChild(qaList);
           const qaActions = document.createElement("div");
           qaActions.className = "proposal-actions";
-          let qaLoaded = false;
+          let qaLoadGeneration = 0;
           let qaItems = [];
           let qaExpandedKey = "";
           const mergeQaItems = (...groups) => {
@@ -8135,19 +8135,21 @@
               viewSpan.textContent = `閲覧 ${viewCount}`;
               const modelSpan = document.createElement("span");
               modelSpan.className = "qa-model";
-              modelSpan.textContent = `回答モデル: ${formatQaModelName(item.model)}`;
+              modelSpan.textContent = item.desktopShared ? "デスクトップ版からの共有" : `回答モデル: ${formatQaModelName(item.model)}`;
               meta.appendChild(modelSpan);
               meta.appendChild(copyBtn);
               if (canUseTts()) meta.appendChild(readBtn);
-              meta.appendChild(likeBtn);
-              meta.appendChild(viewSpan);
+              if (!item.desktopShared) {
+                meta.appendChild(likeBtn);
+                meta.appendChild(viewSpan);
+              }
               const aBox = document.createElement("div");
               aBox.className = "note qa-answer";
               aBox.hidden = itemKey !== qaExpandedKey;
               qBtn.addEventListener("click", async () => {
                 aBox.hidden = !aBox.hidden;
                 qBtn.setAttribute("aria-expanded", aBox.hidden ? "false" : "true");
-                if (aBox.hidden) return;
+                if (aBox.hidden || item.desktopShared) return;
                 const viewKey = getQaViewKey(q.serial, item);
                 if (!state.qaViewed.has(viewKey)) {
                   state.qaViewed.add(viewKey);
@@ -8169,40 +8171,37 @@
               qaList.appendChild(entry);
             });
           };
-          const loadQaItems = async (force = false) => {
-            const localItems = Array.isArray(q.qa_list) ? q.qa_list : [];
-            if (qaLoaded && !force) {
-              return;
-            }
-            if (!window.AI_API_BASE) {
-              if (localItems.length) {
-                renderQaItems(localItems);
-                qaLoaded = true;
-              } else {
-                qaHeader.textContent = "AI_API_BASE が設定されていません。";
-              }
-              return;
-            }
+          const loadQaItems = async () => {
+            const generation = ++qaLoadGeneration;
+            const localHistory = () => mergeQaItems(qaItems.filter(item => !item.desktopShared), q.qa_list);
+            // A desktop posting can be withdrawn. Read its current publication scope every time the panel opens.
+            renderQaItems(localHistory());
+            if (!window.AI_API_BASE) return;
             qaHeader.textContent = "みんなのQ&Aを読み込み中...";
-            try {
-              const resp = await fetch(
-                `${window.AI_API_BASE}/ai/question_qa?serial=${encodeURIComponent(q.serial)}`
-              );
-              if (!resp.ok) throw new Error("API error");
-              const data = await resp.json();
-              const items = Array.isArray(data.items) ? data.items : [];
-              // A new answer may finish while this older history request is pending.
-              renderQaItems(mergeQaItems(items, qaItems, q.qa_list, localItems));
-              qaLoaded = true;
-            } catch (_err) {
-              const availableItems = mergeQaItems(qaItems, q.qa_list, localItems);
-              if (availableItems.length) {
-                renderQaItems(availableItems);
-                qaHeader.textContent = `みんなのQ&A件数: ${availableItems.length}（通信失敗）`;
-                qaLoaded = true;
-              } else {
-                qaHeader.textContent = "みんなのQ&Aの読み込みに失敗しました。";
-              }
+            const serial = encodeURIComponent(q.serial);
+            const read = async (path, options) => {
+              const response = await fetch(window.AI_API_BASE + path, options);
+              if (!response.ok) throw new Error("Q&Aを取得できませんでした。");
+              return response.json();
+            };
+            const [web, desktop] = await Promise.allSettled([
+              read(`/ai/question_qa?serial=${serial}`),
+              read(`/desktop-ai/qa?collection=web-community&serial=${serial}`, { cache: "no-store" })
+            ]);
+            if (generation !== qaLoadGeneration) return;
+            const webItems = web.status === "fulfilled" && Array.isArray(web.value?.items) ? web.value.items : [];
+            // Older servers may ignore the collection parameter. Only accept the explicitly public Web feed.
+            const available = desktop.status === "fulfilled" && desktop.value?.collection === "web-community"
+              && Array.isArray(desktop.value.items);
+            const shared = available ? desktop.value.items
+              .filter(item => typeof item?.id === "string" && item.id.startsWith("desktop-")
+                && typeof item.question === "string" && typeof item.answer === "string")
+              .map(({id, question, answer}) => ({id, question, answer, desktopShared: true})) : [];
+            const list = mergeQaItems(webItems, localHistory(), shared);
+            renderQaItems(list);
+            if (web.status === "rejected" || !available) {
+              qaHeader.textContent = list.length ? `みんなのQ&A件数: ${list.length}（一部の取得に失敗しました）`
+                : "みんなのQ&Aの読み込みに失敗しました。";
             }
           };
           if (canUseAiGeneration()) {
@@ -8320,9 +8319,8 @@
                 const updatedItems = [newItem, ...qaItems.filter((item) =>
                   (newItem.id && item.id) ? item.id !== newItem.id : `${item.question || ""}|${item.answer || ""}` !== qaExpandedKey
                 )];
-                q.qa_list = updatedItems;
+                q.qa_list = updatedItems.filter(item => !item.desktopShared);
                 renderQaItems(updatedItems);
-                qaLoaded = true;
                 qaStatus.textContent = payload.fallback_used
                   ? `${formatQaModelName(payload.model)}で回答しました（上位モデルの上限により自動切り替え）。`
                   : `${formatQaModelName(payload.model)}で回答しました。`;

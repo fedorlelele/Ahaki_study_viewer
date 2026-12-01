@@ -130,3 +130,29 @@ test('a delayed history response cannot erase a question generated after the his
     assert.match(ui.status.textContent, /Gemini 3\.8 Flashで回答/);
   }
 });
+
+test('community shares require a Web-scoped feed and disappear after withdrawal', async () => {
+  const posted = {id:'desktop-123',question:'共有した質問',answer:'共有した回答'};
+  const webItem = {id:'old',question:'Webの質問',answer:'Webの回答'};
+  let scope = 'community', rows = [posted];
+  const requests = [];
+  const ui = setup({fetch: async (url, options) => {
+    requests.push([url, options]);
+    if (url.includes('/desktop-ai/qa?')) return {ok:true,json:async () => ({collection:scope,items:rows})};
+    return {ok:true,json:async () => ({items:[webItem]})};
+  }});
+  const answers = () => ui.context.qa.qaSection.querySelectorAll('div')
+    .filter(el => el.className === 'note qa-answer').map(el => el.textContent);
+  await ui.context.qa.loadQaItems();
+  assert.deepEqual(answers(),[webItem.answer]);
+  scope = 'web-community';
+  await ui.context.qa.loadQaItems();
+  assert.deepEqual(answers(),[webItem.answer,posted.answer]);
+  const button = ui.context.qa.qaSection.querySelectorAll('button').find(el => el.textContent === posted.question);
+  await button.listeners.click();
+  assert.ok(!requests.some(([url]) => url.includes('/view')));
+  assert.ok(requests.some(([url, options]) => url.includes('collection=web-community') && options.cache === 'no-store'));
+  rows = [];
+  await ui.context.qa.loadQaItems();
+  assert.deepEqual(answers(),[webItem.answer]);
+});
