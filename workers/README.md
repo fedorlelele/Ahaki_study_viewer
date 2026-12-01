@@ -2,10 +2,10 @@
 
 ## デスクトップ版の学校AIを有効にする
 
-1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
+1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。生徒の「みんなのQ&A」の候補・承認・取り下げは `desktop_ai_qa` で管理する。事前に用意した「やさしいQ&A」は `question_beginner_qa` から読む。
 2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
 3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。下記のメール配信設定を確認し、利用者が確認コードを学校メールで受け取れるようにする。
-4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」を開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
+4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」と「みんなのQ&A」をそれぞれ開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
 5. 予算はMac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校AI・個人ChatGPTの会話からのQ&A候補作成がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
 
 ### 学校の利用資格
@@ -25,7 +25,7 @@ Authのメールテンプレート **Confirm signup** と **Magic link or OTP** 
 <p>確認コード　<strong>{{ .Token }}</strong></p>
 ```
 
-「質問に使うAI」と「やさしいQ&Aへの登録方法」は利用者ごとの設定。前者は学校のAIと個人のChatGPTのどちらに質問するかを選ぶ。後者は各AIについて、本人が「自動登録」「その都度承認」「登録しない」のいずれかを確定するまで未設定として扱う。
+「質問に使うAI」と「みんなのQ&Aへの登録方法」は利用者ごとの設定。前者は学校のAIと個人のChatGPTのどちらに質問するかを選ぶ。後者は各AIについて、本人が「自動登録」「その都度承認」「登録しない」のいずれかを確定するまで未設定として扱う。
 
 ### 学校のモデルとエフォート
 
