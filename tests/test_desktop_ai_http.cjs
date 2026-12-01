@@ -74,7 +74,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
           return user ? json(user) : json({},401);
         }
         const table = url.pathname.slice('/rest/v1/'.length);
-        if (table === 'user_flags' || table === 'question_overrides') return json([]);
+        if (table === 'user_flags') return json(url.searchParams.get('user_id') === 'eq.' + auth.suspended?.id ? [{disabled:true}] : []);
+        if (table === 'question_overrides') return json([]);
         if (table === 'question_beginner_qa') return json([{items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
         return await postgresResponse(db, table, url, options);
       }
@@ -115,18 +116,27 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key)');
     for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
     await db.query('insert into auth.users values ($1), ($2), ($3)', [alice.id,outside.id,administrator.id]);
-    await db.query('insert into desktop_ai_students values ($1)', [alice.id]);
-
     assert.equal((await publicItems()).length,1);
-    assert.equal((await invoke('/desktop-ai/session')).mode,null);
+    const initial = await invoke('/desktop-ai/session');
+    assert.equal(initial.eligible,true); // An empty roster is sufficient.
+    assert.equal(initial.mode,null);
+    assert.equal(initial.personal_mode,null);
     assert.equal((await invoke('/desktop-ai/session',undefined,'outside')).eligible,false);
     await invoke('/desktop-ai/chat',chatInput(),'outside',403);
     await invoke('/desktop-ai/chat',chatInput(),null,401);
     auth.unconfirmed = {...alice, email_confirmed_at:null};
-    auth.otherSchool = {...alice, id:randomUUID()};
-    for (const token of ['unconfirmed','otherSchool']) {
+    auth.similarDomain = {...alice, email:'student@dept.st.spec.ed.jp'};
+    auth.anonymous = {...alice, is_anonymous:true};
+    auth.suspended = {...alice, id:randomUUID()};
+    for (const token of ['unconfirmed','similarDomain','anonymous']) {
       assert.equal((await invoke('/desktop-ai/session',undefined,token)).eligible,false);
       await invoke('/desktop-ai/chat',chatInput(),token,403);
+    }
+    await invoke('/desktop-ai/chat',chatInput(),'suspended',403);
+    // Everyone with a verified address in this domain, regardless of ASV role.
+    for (const role of ['student','teacher','admin','']) {
+      auth.school = {...alice, id:randomUUID(),email:'member@ST.SPEC.ED.JP',app_metadata:{role}};
+      assert.equal((await invoke('/desktop-ai/session',undefined,'school')).eligible,true);
     }
     assert.equal(providerCalls.length,0);
     const unconfirmed = await invoke('/desktop-ai/chat',chatInput());
@@ -166,14 +176,40 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const beforeOff = providerCalls.length;
     assert.equal((await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true})).status,'none');
     assert.equal(providerCalls.length,beforeOff);
+    const personalSetting = personal_mode => invoke('/desktop-ai/settings',{source:'personal',personal_mode});
+    const personalCandidate = revision => invoke('/desktop-ai/candidate',{
+      ...privateTurn,turn_id:randomUUID(),personal_revision:revision
+    });
+    const review = await personalSetting('review');
+    assert.equal(review.mode,'off');
+    assert.equal(review.personal_mode,'review');
+    assert.ok(review.personal_revision);
+    // Foundation UUIDs may be serialized in uppercase, PostgreSQL returns lowercase.
+    const forReview = await personalCandidate(review.personal_revision.toUpperCase());
+    assert.equal(forReview.status,'pending');
+    const automaticPersonal = await personalSetting('auto');
+    assert.notEqual(automaticPersonal.personal_revision,review.personal_revision);
+    assert.ok(!(await publicItems()).some(x => x.id === forReview.item.id));
+    const beforeStale = providerCalls.length;
+    assert.equal((await personalCandidate(review.personal_revision)).status,'none');
+    assert.equal(providerCalls.length,beforeStale);
+    nextAnswer = JSON.stringify({eligible:true,question:'汗が乾くときの熱はどこから来ますか？',answer:'体の熱が汗の蒸発に使われます。'});
+    const shared = await personalCandidate(automaticPersonal.personal_revision);
+    assert.equal(shared.status,'published');
+    assert.ok((await publicItems()).some(x => x.id === shared.item.id));
+    await personalSetting('off');
+    assert.equal((await invoke('/desktop-ai/decision',{id:forReview.item.id,action:'approve'})).status,'none');
+    assert.equal((await personalCandidate(automaticPersonal.personal_revision)).status,'none');
+    const afterOff = await invoke('/desktop-ai/session');
+    assert.equal(afterOff.mode,'off'); assert.equal(afterOff.personal_mode,'off');
     budget = true;
     const stopped = await invoke('/desktop-ai/chat',chatInput(),'alice',429);
     assert.equal(stopped.code,'budget_exhausted');
-    assert.equal((await publicItems()).length,2);
+    assert.equal((await publicItems()).length,3);
     await invoke('/admin/desktop_ai_usage',undefined,'alice',403);
     await invoke('/admin/desktop_ai_usage?from=2026-02-31',undefined,'administrator',400);
     const report = await invoke('/admin/desktop_ai_usage',undefined,'administrator');
-    assert.equal(report.users,1); assert.equal(report.questions,2); assert.equal(report.models[0].extractions,2);
+    assert.equal(report.users,1); assert.equal(report.questions,2); assert.equal(report.models[0].extractions,4);
   } finally { await db.close(); }
 });
 

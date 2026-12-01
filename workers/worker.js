@@ -5494,17 +5494,20 @@ async function desktopRows(env, path) {
   return rows;
 }
 
-async function desktopEligible(env, user) {
+function desktopEligible(user) {
   const email = String(user.email || "").toLowerCase();
-  if (user.is_anonymous || !user.email_confirmed_at || !/^[^@\s]+@st\.spec\.ed\.jp$/.test(email)
-      || ["teacher", "admin"].includes(getRole(user))) return false;
-  if (env.DESKTOP_AI_MEMBERSHIP === "domain") return true;
-  return (await desktopRows(env, "desktop_ai_students?select=user_id&user_id=eq." + encodeURIComponent(user.id) + "&limit=1")).length === 1;
+  return !user.is_anonymous && Boolean(user.email_confirmed_at) && /^[^@\s]+@st\.spec\.ed\.jp$/.test(email);
 }
 
 async function desktopSettings(env, userId) {
-  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
-  return row || { mode: null, revision: null };
+  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision,personal_mode,personal_revision&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
+  return row || {mode:null, revision:null, personal_mode:null, personal_revision:null};
+}
+
+function desktopCandidateConsent(settings, source, personalPerSettings) {
+  if (source === "personal" && (personalPerSettings || settings.personal_mode != null))
+    return {mode:settings.personal_mode, revision:settings.personal_revision};
+  return {mode:settings.mode, revision:settings.revision};
 }
 
 async function handleDesktopAI(request, env, url) {
@@ -5521,7 +5524,7 @@ async function handleDesktopAI(request, env, url) {
     const body = await desktopBody(request);
     if (!["approve", "dismiss", "withdraw"].includes(body.action)) throw workerError(400, "操作が正しくありません。");
     // Authors can take their published item down even after school access has ended.
-    if (body.action !== "withdraw" && !(await desktopEligible(env, user)))
+    if (body.action !== "withdraw" && !desktopEligible(user))
       throw desktopError(403, "ineligible", "本校の生徒だけが登録できます。");
     const result = await callWorkerRpc(env, "desktop_ai_decide", {
       p_user: user.id, p_id: desktopUUID(body.id), p_action: body.action, p_admin: getRole(user) === "admin"
@@ -5529,12 +5532,14 @@ async function handleDesktopAI(request, env, url) {
     if (result?.status === "missing") throw workerError(404, "対象のQ&Aが見つかりません。");
     return result;
   }
-  const eligible = await desktopEligible(env, user);
+  const eligible = desktopEligible(user);
   if (path === "/desktop-ai/session" && request.method === "GET") {
     const models = desktopModels(env);
     const defaultEffort = env.DESKTOP_AI_DEFAULT_EFFORT || "auto";
+    const settings = eligible ? await desktopSettings(env, user.id) : null;
     return {
-      user_id: user.id, email: user.email, eligible, mode: eligible ? (await desktopSettings(env, user.id)).mode : null,
+      user_id: user.id, email: user.email, eligible, mode: settings?.mode ?? null,
+      personal_mode: settings?.personal_mode ?? null, personal_revision: settings?.personal_revision ?? null,
       models: eligible ? models.map(({id, efforts}) => ({id, efforts})) : [],
       default_model: eligible ? models[0].id : "",
       default_effort: models[0].efforts.includes(defaultEffort) ? defaultEffort : "auto"
@@ -5544,8 +5549,15 @@ async function handleDesktopAI(request, env, url) {
   if (request.method !== "POST") throw workerError(405, "操作が正しくありません。");
   const body = await desktopBody(request);
   if (path === "/desktop-ai/settings") {
-    if (!["auto", "review", "off"].includes(body.mode)) throw workerError(400, "登録方法を選んでください。");
-    return callWorkerRpc(env, "desktop_ai_set_mode", { p_user: user.id, p_mode: body.mode });
+    const source = body.source === undefined ? "school" : body.source;
+    if (!["school", "personal"].includes(source)) throw workerError(400, "設定するAIを選んでください。");
+    // A personal-setting write has no legacy 'mode' field, so an older Worker
+    // cannot mistake it for permission to change the school's registration mode.
+    const personal = source === "personal";
+    const mode = personal ? body.personal_mode : body.mode;
+    if ((personal ? body.mode : body.personal_mode) !== undefined || !["auto", "review", "off"].includes(mode))
+      throw workerError(400, "登録方法を選んでください。");
+    return callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode});
   }
   if (path === "/desktop-ai/chat") return desktopChat(env, user, body);
   if (path === "/desktop-ai/candidate") return desktopCandidate(env, user, body);
@@ -5735,10 +5747,15 @@ const DESKTOP_QA_INSTRUCTIONS = [
 async function desktopCandidate(env, user, body) {
   const source = body.source;
   if (source !== "school" && source !== "personal") throw workerError(400, "会話の種類が正しくありません。");
-  if (source === "personal" && body.personal_opt_in !== true)
+  const personalPerSettings = source === "personal" && body.personal_revision !== undefined;
+  if (personalPerSettings && body.personal_opt_in === true) throw workerError(400, "個人の登録方法を確認してください。");
+  if (source === "personal" && !personalPerSettings && body.personal_opt_in !== true)
     throw desktopError(403, "approval_required", "個人の会話から候補を作るにはご本人の確認が必要です。");
-  const {mode, revision} = await desktopSettings(env, user.id);
-  if (!revision || mode === "off") return {status:"none"};
+  const settings = await desktopSettings(env, user.id);
+  const {mode, revision} = desktopCandidateConsent(settings, source, personalPerSettings);
+  if (!mode || mode === "off" || !revision) return {status:"none"};
+  if (personalPerSettings && (typeof body.personal_revision !== "string" || body.personal_revision.toLowerCase() !== revision))
+    return {status:"none"};
   const serial = desktopSerial(body.serial);
   const turn = desktopUUID(body.turn_id);
   const context = desktopText(body.context, 60000);
@@ -5753,7 +5770,8 @@ async function desktopCandidate(env, user, body) {
     if (receipt.settings_revision !== revision || Date.now() - Date.parse(receipt.created_at) > 86400000) return {status:"none"};
   }
   const claim = await callWorkerRpc(env, "desktop_ai_begin_candidate", {
-    p_user:user.id, p_turn:turn, p_source:source, p_serial:serial, p_revision:revision
+    p_user:user.id, p_turn:turn, p_source:source, p_serial:serial, p_revision:revision,
+    p_personal_per_settings:personalPerSettings
   });
   if (claim.status === "busy") throw desktopError(409, "pending", "この候補を作成しています。");
   if (claim.status !== "generate") return claim;
@@ -5768,8 +5786,8 @@ async function desktopCandidate(env, user, body) {
     if (!official?.explanation || !official.stem) return await finish();
     // Reading the official record can span a settings change from another device.
     // Recheck before sending personal material upstream as well as on publication.
-    const current = await desktopSettings(env, user.id);
-    if (current.revision !== revision || current.mode === "off") return await finish();
+    const current = desktopCandidateConsent(await desktopSettings(env, user.id), source, personalPerSettings);
+    if (current.revision !== revision || current.mode !== mode) return await finish();
     const model = desktopModels(env)[0];
     const result = await desktopGenerate(env, {user, turn, kind:"candidate", model, payload:{
       instructions:DESKTOP_QA_INSTRUCTIONS, input:JSON.stringify({

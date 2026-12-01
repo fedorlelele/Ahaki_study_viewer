@@ -4,24 +4,15 @@
 
 1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、続いて `workers/sql/desktop_ai_usage_report.sql` を適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。新規の生徒Q&Aと掲載の承認はデスクトップ用テーブルで管理する。
 2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
-3. 本校の対象者を下記の方法で登録する。18歳未満の生徒については、学校で保護者の同意を確認してから利用資格を付ける。利用者は、Web版でも使用できる確認済みの学校メールアドレスとASVパスワードでログインする。
+3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。利用者は、Web版でも使用できる確認済みの学校メールアドレスとASVパスワードでログインする。
 4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」を開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
 5. ASV専用プロジェクトの月額上限を後日 **60 USD** にする。OpenAIのプロジェクト設定の「Limits」で金額を指定し、上限到達時の停止を有効にする。両OSの学校チャット、学校AIと個人ChatGPTからのQ&A候補作成が同じ枠を使用する。上限反映の時間差で少額超過する場合がある。[OpenAIの支出上限](https://developers.openai.com/api/docs/guides/spend-limits)
 
 ### 学校の利用資格
 
-初期設定は確認済みの `@st.spec.ed.jp` と本校名簿の両方を照合する。学校で確認済みの生徒のメールに置き換えて、Supabase SQL Editorで次を実行すると登録された件数を確認できる。
+Supabase Authが確認したメールアドレスのドメインが `st.spec.ed.jp` と完全一致し、アカウントが有効なら、ASV上の役割を問わず自動承認する。生徒名簿の登録は不要。以前の名簿に行を追加・削除しても利用資格には影響しない。個別に利用を停止する場合は、既存のASVアカウント停止機能を使う。
 
-```sql
-insert into public.desktop_ai_students (user_id)
-select id from auth.users
-where lower(email) in ('student@example.invalid') and email_confirmed_at is not null
-  and split_part(lower(email), '@', 2) = 'st.spec.ed.jp'
-on conflict (user_id) do nothing
-returning user_id;
-```
-
-卒業・転出時などは該当する `user_id` の行を名簿から削除する。ドメインを本校だけが使い、対象年齢に応じた同意も学校側で確認済みの場合のみ、Worker設定 `DESKTOP_AI_MEMBERSHIP=domain` を指定すると名簿の照合を省略できる。
+「学校のAI」「個人のChatGPT」のQ&A設定はアカウントごとにそれぞれ保存する。更新時は先に最新版の `desktop_ai.sql`、次にWorker、最後にデスクトップアプリを反映する。既存の学校用設定は引き継ぎ、個人用は本人が初めて設定を確定した後の新しいやり取りから有効になる。
 
 ### 学校のモデルとエフォート
 
