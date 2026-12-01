@@ -5635,7 +5635,8 @@ async function desktopGenerate(env, {user, turn, kind, payload, usageFields}) {
   const outputLimit = kind === "chat" ? 8192 : 2048;
   try {
     const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(100000),
+      // workerd supports manual/follow. A redirect must not forward the school key or the conversation.
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(100000),
       headers: { Authorization: "Bearer " + env.DESKTOP_OPENAI_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({...payload, model:model.snapshot, service_tier:"default", max_output_tokens:outputLimit, store:false, reasoning:effort === "auto" ? undefined : {effort}})
     });

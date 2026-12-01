@@ -69,7 +69,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const administrator = {id:randomUUID(),email:'admin@example.com',app_metadata:{role:'admin'}};
   const auth = {alice, outside, administrator};
   const providerCalls = [];
-  let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false;
+  let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false, redirectStatus = null;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
     const url = new URL(input);
@@ -93,6 +93,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         const body = JSON.parse(options.body);
         providerCalls.push(body);
         assert.equal(options.headers.Authorization, 'Bearer school-fixture');
+        assert.equal(options.redirect,'manual'); // workerd rejects "error" and "follow" could send the school key elsewhere.
+        if (redirectStatus) return new Response(null,{status:redirectStatus,headers:{Location:'https://untrusted.invalid/redirect'}});
         assert.equal(body.store,false);
         if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
         return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:omitUsage ? undefined : {input_tokens:90,output_tokens:12}});
@@ -255,7 +257,15 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.ok(Number(report.estimated_usd) > 0);
     assert.equal(providerCalls.find(call => call.text?.format?.type === 'json_schema').max_output_tokens,2048);
     assert.equal((await db.query("select amount_usd::float8 as n from desktop_ai_budget_ledger join desktop_ai_usage using(id) where billing_state='rejected'")).rows[0].n,0);
-    budget = false; omitUsage = true;
+    budget = false;
+    for (const status of [301,307]) {
+      redirectStatus = status;
+      const beforeRedirect = providerCalls.length;
+      const refused = await invoke('/desktop-ai/chat',chatInput(),'alice',503);
+      assert.equal(refused.code,'upstream_unavailable');
+      assert.equal(providerCalls.length,beforeRedirect+1);
+    }
+    redirectStatus = null; omitUsage = true;
     const noUsage = chatInput();
     await invoke('/desktop-ai/chat',noUsage);
     const unknown = await db.query('select amount_usd::float8 as n,closed_at from desktop_ai_budget_ledger join desktop_ai_usage using(id) where turn_id=$1',[noUsage.turn_id]);
