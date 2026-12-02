@@ -3,7 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {JSDOM} = require('jsdom');
 const component = fs.readFileSync('web_app/shared/school-chat.js','utf8');
-const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+const settle = () => new Promise(resolve => setImmediate(resolve));
+async function waitForState(predicate, description) {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) assert.fail(description);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
 const first = {serial:'A06-048', subject:'生理学', context:'問題1の解説'};
 const second = {serial:'A10-002', context:'問題2の解説'};
 
@@ -47,44 +54,44 @@ function setup(t, {user = 'student', agreed = true, mobile = false} = {}) {
 
 test('per-question chat supports Markdown, Japanese input, follow-ups, reopening, and focus return', async t => {
   const ui=setup(t);
-  ui.chat.open(first,ui.launcher);
-  await tick();
+  ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('[data-form=send]').hidden, 'school profile is ready');
   assert.equal(ui.d.activeElement.id,'sc-title');
   assert.equal(ui.launcher.getAttribute('aria-expanded'),'true');
   ui.type('最初の質問');
   ui.enter({isComposing:true}); ui.enter({shiftKey:true}); ui.enter({keyCode:229});
   assert.ok(!ui.calls.some(c => c[0]==='send'));
-  ui.enter(); await tick();
+  ui.enter(); await settle();
   assert.equal(ui.$('.sc-response .markdown-body strong').textContent,'**理由**');
   ui.type('続きの下書き');
   ui.chat.close();
   assert.equal(ui.d.activeElement,ui.launcher);
-  ui.chat.open(second,ui.launcher); await tick();
+  ui.chat.open(second,ui.launcher); await settle();
   assert.equal(ui.$('#sc-input').value,'');
   assert.equal(ui.$('.sc-history').children.length,0);
-  ui.chat.open(first,ui.launcher); await tick();
+  ui.chat.open(first,ui.launcher); await settle();
   assert.equal(ui.$('#sc-input').value,'続きの下書き');
-  ui.enter(); await tick();
+  ui.enter(); await settle();
   assert.deepEqual(Array.from(ui.calls.filter(c=>c[0]==='send')[1][2].messages,m=>m.content),['最初の質問','**理由**','続きの下書き']);
 });
 
 test('school OTP login and mandatory shared settings precede sending; Web sharing starts unchecked', async t => {
   const ui=setup(t,{user:null,agreed:false,mobile:true});
-  ui.chat.open(first,ui.launcher); await tick();
+  ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('.sc-auth').hidden, 'email sign-in is ready');
   assert.equal(ui.$('main').inert,true);
-  ui.$('#sc-email').value='any@example.com'; ui.submit('email'); await tick();
+  ui.$('#sc-email').value='any@example.com'; ui.submit('email'); await settle();
   assert.ok(!ui.calls.some(c=>c[0]==='otp'));
-  ui.$('#sc-email').value='STUDENT@st.spec.ed.jp'; ui.submit('email'); await tick();
+  ui.$('#sc-email').value='STUDENT@st.spec.ed.jp'; ui.submit('email'); await settle();
   assert.equal(ui.calls.find(c=>c[0]==='otp')[1].email,'student@st.spec.ed.jp');
-  ui.$('#sc-code').value='１２３４５６'; ui.submit('code'); await tick();
+  ui.$('#sc-code').value='１２３４５６'; ui.submit('code');
+  await waitForState(() => ui.$('.sc-settings').open, 'verified account is prompted for consent');
   assert.equal(ui.calls.find(c=>c[0]==='verify')[1].token,'123456');
   assert.ok(ui.$('.sc-settings').open);
   assert.ok(ui.$('[data-form="send"]').hidden);
   assert.equal(ui.$('#sc-web').checked,false);
   ui.$('#sc-consent').click(); ui.$('#sc-web').click();
-  ui.submit('settings'); await tick();
+  ui.submit('settings'); await settle();
   assert.deepEqual(ui.calls.find(c=>c[0]==='consent'),['consent','confirmed',true,true]);
-  ui.type('質問'); ui.enter(); await tick();
+  ui.type('質問'); ui.enter(); await settle();
   assert.equal(ui.calls.find(c=>c[0]==='send')[2].webRevision,'r2');
   ui.chat.close(); assert.equal(ui.$('main').inert,false);
 });
@@ -93,23 +100,23 @@ test('changing account clears conversations and discards an in-flight answer', a
   const ui=setup(t);
   let complete;
   ui.service.send=async()=>new Promise(resolve=>{complete=resolve;});
-  ui.chat.open(first,ui.launcher); await tick();
+  ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('[data-form=send]').hidden, 'school profile is ready');
   ui.type('前の利用者の相談'); ui.submit('send');
-  ui.user('other'); await tick();
-  complete({answer:'前の利用者の回答'}); await tick();
+  ui.user('other'); await waitForState(() => ui.calls.some(c => c[0] === 'profile' && c[1] === 'other'), 'new profile is ready');
+  complete({answer:'前の利用者の回答'}); await settle();
   assert.equal(ui.$('.sc-history').textContent,'');
   assert.equal(ui.$('#sc-input').value,'');
-  ui.user('student'); await tick(); assert.equal(ui.$('.sc-history').textContent,'');
+  ui.user('student'); await settle(); assert.equal(ui.$('.sc-history').textContent,'');
 });
 
 test('a failed candidate can be retried independently and its owner can withdraw it', async t => {
   const ui=setup(t);
   ui.service.send=async()=>({answer:'回答',receipt:'saved',candidate:{status:'error'}});
-  ui.chat.open(first,ui.launcher); await tick();
-  ui.type('質問'); ui.enter(); await tick();
-  ui.$('.sc-publication button').click(); await tick();
+  ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('[data-form=send]').hidden, 'school profile is ready');
+  ui.type('質問'); ui.enter(); await settle();
+  ui.$('.sc-publication button').click(); await settle();
   assert.match(ui.$('.sc-publication').textContent,/公開|登録しました/);
-  ui.w.confirm=()=>true; ui.$('.sc-publication button').click(); await tick();
+  ui.w.confirm=()=>true; ui.$('.sc-publication button').click(); await settle();
   assert.match(ui.$('.sc-publication').textContent,/取り下げました/);
   assert.deepEqual(ui.notices,[first.serial,first.serial]);
 });
