@@ -106,7 +106,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         if (table === 'user_flags') return json(url.searchParams.get('user_id') === 'eq.' + auth.suspended?.id ? [{disabled:true}] : []);
         if (table === 'question_overrides') return json([]);
         if (indexMissing && table === 'rpc/desktop_ai_web_qa_index') return json({code:'PGRST202'},404);
-        if (table === 'question_beginner_qa') return json([{items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
+        if (table === 'question_beginner_qa') return json([{updated_at:'2022-02-03T00:00:00Z',items:[{question:'従来の疑問',answer:'従来の解説'}]}]);
         if (table === 'question_qa') {
           assert.equal(options.headers.apikey,env.SUPABASE_ANON_KEY);
           assert.equal(options.headers.Authorization,'Bearer '+env.SUPABASE_ANON_KEY);
@@ -498,7 +498,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       assert.ok(list.items.some(r=>r.source==='existing'));
       const ownItem = list.items.find(r=>r.id===sharedExternal.item.id);
       assert.equal(ownItem.mine,owns); assert.equal(ownItem.can_withdraw,owns);
-      assert.deepEqual(Object.keys(ownItem).sort(),['answer','can_withdraw','id','mine','question','source']);
+      assert.deepEqual(Object.keys(ownItem).sort(),['answer','can_withdraw','id','mine','published_at','question','source']);
     }
     assert.ok((await webFeed()).some(r=>r.id==='desktop-'+sharedExternal.item.id));
     await invoke('/desktop-ai/decision',{id:sharedExternal.item.id,action:'withdraw'},'administrator');
@@ -518,6 +518,14 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const paged = await publicItems();
     assert.equal(paged.length,104);
     assert.equal(new Set(paged.map(x=>x.id)).size,104);
+    const combined = await beginnerItems('&collection=all');
+    assert.equal(combined.at(-1).question,'従来の疑問');
+    assert.equal(combined.at(-1).published_at,'2022-02-03T00:00:00Z');
+    for (const list of [paged,combined]) {
+      const dates = list.map(item=>Date.parse(item.published_at));
+      assert.ok(dates.every(Number.isFinite));
+      assert.deepEqual(dates,[...dates].sort((a,b)=>b-a));
+    }
     assert.equal((await beginnerItems()).length,1);
   } finally { await db.close(); }
 });

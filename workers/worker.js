@@ -3071,7 +3071,7 @@ function readPublicQuestionQa(env, serial, query) {
 }
 
 async function fetchQuestionQa(env, serial) {
-  const resp = await readPublicQuestionQa(env, serial, "order=like_count.desc&order=view_count.desc&order=created_at.desc");
+  const resp = await readPublicQuestionQa(env, serial, "order=created_at.desc.nullslast,id.asc");
   if (!resp.ok) {
     const detail = await resp.text();
     return jsonResponse({ message: "Supabase fetch failed", detail }, 500);
@@ -5045,7 +5045,7 @@ async function handleDesktopAI(request, env, url) {
     const shared = desktopCommunityItems(env, serial, user?.id, getRole(user) === "admin", personal);
     if (collection === "all") {
       const [prepared, community] = await Promise.all([desktopBeginnerItems(env, serial),shared]);
-      return {collection, items:[...prepared,...community]};
+      return {collection, items:newestStudyQa([...prepared,...community])};
     }
     return {items:await shared};
   }
@@ -5180,11 +5180,21 @@ async function desktopBody(request) {
   throw workerError(400, "質問データを読み込めません。");
 }
 
+// Sort after merging sources. Entries without a date follow dated entries;
+// items from the same prepared set retain their editorial order.
+function newestStudyQa(items) {
+  const timestamp = item => {
+    const value = Date.parse(item.published_at);
+    return Number.isFinite(value) ? value : -Infinity;
+  };
+  return items.sort((left, right) => timestamp(right) - timestamp(left));
+}
+
 async function desktopBeginnerItems(env, serial) {
-  const existingPath = "question_beginner_qa?select=items&serial=eq." + serial + "&is_active=eq.true&limit=1";
+  const existingPath = "question_beginner_qa?select=items,updated_at&serial=eq." + serial + "&is_active=eq.true&limit=1";
   const existing = await desktopRows(env, existingPath);
   return normalizeQuestionBeginnerQaItems(existing[0]?.items).map((item, index) => ({
-    id: "existing-" + serial + "-" + index, question: item.question, answer: item.answer, source: "existing", mine: false, can_withdraw:false
+    id: "existing-" + serial + "-" + index, question: item.question, answer: item.answer, source: "existing", published_at:existing[0]?.updated_at || null, mine: false, can_withdraw:false
   }));
 }
 
@@ -5192,7 +5202,7 @@ async function desktopWebItems(env, serial) {
   const items = [];
   const limit = 100;
   const path = "desktop_ai_qa?select=id,question,answer,published_at&serial=eq." + serial
-    + "&status=eq.published&web_share_revision=not.is.null&order=published_at.asc,id.asc&limit=" + limit;
+    + "&status=eq.published&web_share_revision=not.is.null&order=published_at.desc.nullslast,id.asc&limit=" + limit;
   for (let offset = 0;; offset += limit) {
     const rows = await desktopRows(env, path + "&offset=" + offset);
     for (const row of rows) {
@@ -5206,23 +5216,23 @@ async function desktopCommunityItems(env, serial, actor, admin = false, personal
   const limit = 100;
   const items = [];
   for (let offset = 0;; offset += limit) {
-    const response = await readPublicQuestionQa(env, serial, `order=created_at.asc,id.asc&limit=${limit}&offset=${offset}`);
+    const response = await readPublicQuestionQa(env, serial, `order=created_at.desc.nullslast,id.asc&limit=${limit}&offset=${offset}`);
     const rows = response.ok ? await response.json() : null;
     if (!Array.isArray(rows)) throw desktopError(503, "database_unavailable", "みんなのQ&Aを読み込めません。");
     for (const row of rows) {
-      items.push({...normalizeQuestionQaRow(row), id:"web-" + row.id, source:"shared", mine:false, can_withdraw:false});
+      items.push({...normalizeQuestionQaRow(row), id:"web-" + row.id, source:"shared", published_at:row.created_at || null, mine:false, can_withdraw:false});
     }
     if (rows.length < limit) break;
   }
-  const select = "id,question,answer" + (actor ? ",owner_id" : "") + (personalActor ? ",personal_actor_id" : "");
-  const path = "desktop_ai_qa?select=" + select + "&serial=eq." + serial + "&status=eq.published&order=published_at.asc,id.asc&limit=" + limit;
+  const select = "id,question,answer,published_at" + (actor ? ",owner_id" : "") + (personalActor ? ",personal_actor_id" : "");
+  const path = "desktop_ai_qa?select=" + select + "&serial=eq." + serial + "&status=eq.published&order=published_at.desc.nullslast,id.asc&limit=" + limit;
   for (let offset = 0;; offset += limit) {
     const rows = await desktopRows(env, path + "&offset=" + offset);
     for (const row of rows) {
       const mine = Boolean((actor && row.owner_id === actor) || (personalActor && row.personal_actor_id === personalActor));
-      items.push({id:row.id, question:row.question, answer:row.answer, source:"shared", mine, can_withdraw:mine || admin});
+      items.push({id:row.id, question:row.question, answer:row.answer, source:"shared", published_at:row.published_at || null, mine, can_withdraw:mine || admin});
     }
-    if (rows.length < limit) return items;
+    if (rows.length < limit) return newestStudyQa(items);
   }
 }
 
