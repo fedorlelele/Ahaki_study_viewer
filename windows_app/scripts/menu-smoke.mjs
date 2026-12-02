@@ -8,17 +8,35 @@ const sendKeys = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -Name Keyboard -Namespace AsvTest -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+[DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 '@
 $target = [long]$env:ASV_TEST_WINDOW
 if ([AsvTest.Keyboard]::GetForegroundWindow().ToInt64() -ne $target) {
   $shell = New-Object -ComObject WScript.Shell
-  [void]$shell.AppActivate([int]$env:ASV_TEST_APP_PID)
-  Start-Sleep -Milliseconds 250
+  for ($i = 0; $i -lt 5; $i++) {
+    [void]$shell.AppActivate([int]$env:ASV_TEST_APP_PID)
+    [void][AsvTest.Keyboard]::SetForegroundWindow([IntPtr]$target)
+    Start-Sleep -Milliseconds 200
+    if ([AsvTest.Keyboard]::GetForegroundWindow().ToInt64() -eq $target) { break }
+  }
 }
-if ([AsvTest.Keyboard]::GetForegroundWindow().ToInt64() -ne $target) {
-  throw 'ASV must be the foreground window before sending keys.'
+$foreground = [AsvTest.Keyboard]::GetForegroundWindow().ToInt64()
+if ($foreground -ne $target) {
+  $session = (Get-Process -Id $env:ASV_TEST_APP_PID).SessionId
+  $desktop = [AsvTest.Keyboard]::OpenInputDesktop(0,$false,1)
+  $hasDesktop = $desktop -ne [IntPtr]::Zero
+  if ($hasDesktop) { [void][AsvTest.Keyboard]::CloseDesktop($desktop) }
+  $info = "session=$session target=$target foreground=$foreground inputDesktop=$hasDesktop interactive=$([Environment]::UserInteractive)"
+  if (!$env:ASV_TEST_KEYS -and ($session -eq 0 -or ![Environment]::UserInteractive -or !$hasDesktop)) {
+    Write-Output "No interactive input desktop: $info"
+    exit 0
+  }
+  throw "ASV must be the foreground window before sending keys: $info"
 }
+if (!$env:ASV_TEST_KEYS) { exit 0 }
 foreach ($chord in $env:ASV_TEST_KEYS.Split(' ')) {
   $keys = [byte[]]$chord.Split(',')
   foreach ($key in $keys) {
@@ -48,10 +66,26 @@ export async function checkNativeMenu(session, page) {
       assert.ok(Object.hasOwn(keys, key), 'Unknown test key ' + key);
       return keys[key];
     }).join(',')).join(' ');
-    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', sendKeys], {
+    return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', sendKeys], {
       timeout: 30000, windowsHide: true,
       env: {...process.env, ASV_TEST_WINDOW:handle, ASV_TEST_APP_PID:String(session.process().pid), ASV_TEST_KEYS:chords}
     });
+  }
+  const {stdout} = await press();
+  const interactive = !stdout.startsWith('No interactive input desktop:');
+  if (!interactive) console.log(stdout.trim(), 'Checking installed menu actions and renderer keyboard input.');
+  assert.ok(await session.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()));
+  async function expectSize(value) {
+    await page.waitForFunction(expected => Number(document.getElementById('size').value) === expected, value);
+  }
+  async function select(id, ...strokes) {
+    if (interactive) return press(...strokes);
+    await session.evaluate(({Menu,BrowserWindow}, id) => {
+      const menu = Menu.getApplicationMenu();
+      const item = menu.getMenuItemById(id);
+      if (!item?.enabled) throw new Error('Missing or disabled native menu item: ' + id);
+      item.click(item, BrowserWindow.getAllWindows()[0]);
+    }, id);
   }
   const before = await page.evaluate(() => ({
     size:Number(document.getElementById('size').value), focus:document.activeElement.id,
@@ -59,25 +93,26 @@ export async function checkNativeMenu(session, page) {
   }));
   const settings = page.locator('#settings');
   assert.ok(await settings.isHidden() && await page.locator('#feedback').isHidden());
-  await press('Alt', 'Down', 'Enter');
+  await select('settings', 'Alt', 'Down', 'Enter');
   await settings.waitFor();
-  await press('Escape');
+  if (interactive) await press('Escape'); else await page.keyboard.press('Escape');
   await settings.waitFor({state:'hidden'});
-  await press('Alt+S', 'F');
+  await select('search', 'Alt+S', 'F');
   await page.waitForFunction(() => document.activeElement.id === 'search');
   assert.equal(await page.locator('#search').inputValue(), '');
-  await press('Alt+V', 'I');
-  assert.equal(Number(await page.locator('#size').inputValue()), before.size + 2);
-  await press('Alt+V', 'D');
-  assert.equal(Number(await page.locator('#size').inputValue()), before.size);
-  await press('Ctrl+Add');
+  await select('larger', 'Alt+V', 'I');
+  await expectSize(before.size + 2);
+  await select('smaller', 'Alt+V', 'D');
+  await expectSize(before.size);
+  if (interactive) await press('Ctrl+Add'); else await page.keyboard.press('Control+NumpadAdd');
   assert.equal(Number(await page.locator('#size').inputValue()), before.size + 2, 'a shortcut must apply exactly one size step');
-  await press('Alt+V', 'D');
-  assert.equal(Number(await page.locator('#size').inputValue()), before.size);
+  await select('smaller', 'Alt+V', 'D');
+  await expectSize(before.size);
   assert.ok(await page.locator('#feedback').isHidden());
   if (before.lookupHidden) await page.locator('#toggle-results').click();
   await page.evaluate(id => {
     if (id) document.getElementById(id).focus(); else document.activeElement.blur();
   }, before.focus);
-  console.log('Native Windows Alt menu, access keys and one-step font shortcut passed.');
+  console.log(interactive ? 'Native Windows Alt menu, access keys and one-step font shortcut passed.' :
+    'Installed Windows menu actions, Escape and one-step font shortcut passed on the service desktop.');
 }
