@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -13,6 +14,7 @@ public static partial class NativeMenuProbe {
     [DllImport("user32")] static extern IntPtr WindowFromPoint(Point pt);
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32", EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetExtendedStyle(IntPtr hwnd, int index);
     [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
     // Separate native top-level reference window: an unavailable desktop/capture must
@@ -107,8 +109,55 @@ public static partial class NativeMenuProbe {
             Console.WriteLine("Contrast menu[{0}] selected={1}, background=#{2:X6}, text pixels={3}, rows={4}, peak={5:F1}:1",
                 itemIndex, selected, background & 0xffffff, ink, inkRows, highest);
             if ((!selected && inverted && bg > .1) || ink < 15 || inkRows < 4)
-                throw new Exception("Menu label is not legible on its contrast-theme background.");
+                throw new Exception(string.Format("Menu[{0}] is not legible at screen rectangle {1},{2}..{3},{4}.",
+                    itemIndex, rect.Left, rect.Top, rect.Right, rect.Bottom));
         }
+    }
+
+    static void CheckHeadings(IntPtr hwnd, bool inverted, List<string> failures) {
+        for (int i = 0; i < GetMenuItemCount(GetMenu(hwnd)); i++) {
+            try { InspectPixels(hwnd,i,false,inverted); }
+            catch (Exception error) { failures.Add((inverted ? "Inverted: " : "Normal: ") + error.Message); }
+        }
+    }
+
+    static Bitmap CaptureItem(IntPtr hwnd, int index) {
+        Rect r;
+        if (!GetMenuItemRect(hwnd, GetMenu(hwnd), (uint)index, out r)) throw new Exception("Cannot locate the focus indicator.");
+        var image = new Bitmap(r.Right-r.Left,r.Bottom-r.Top);
+        using (var g = Graphics.FromImage(image)) g.CopyFromScreen(r.Left,r.Top,0,0,image.Size);
+        return image;
+    }
+
+    // COLORREF uses 0x00BBGGRR. Allow antialiasing around the glyphs.
+    static bool NearSystemColor(Color pixel, uint color) {
+        return Math.Abs(pixel.R - (int)(color & 255)) <= 45 &&
+               Math.Abs(pixel.G - (int)(color >> 8 & 255)) <= 45 &&
+               Math.Abs(pixel.B - (int)(color >> 16 & 255)) <= 45;
+    }
+
+    static void CheckFocusIndicator(Bitmap idle, Bitmap focused) {
+        if (idle.Size != focused.Size) throw new Exception("Menu moved while applying Alt focus.");
+        uint highlight = GetSysColor(13), text = GetSysColor(14);
+        int fill = 0, glyph = 0, top = 0, bottom = 0, left = 0, right = 0;
+        for (int y=0;y<idle.Height;y++) for (int x=0;x<idle.Width;x++) {
+            Color previous = idle.GetPixel(x,y), current = focused.GetPixel(x,y);
+            if (x>=3 && x<idle.Width-3 && y>=3 && y<idle.Height-3) {
+                if (NearSystemColor(current,highlight)) fill++;
+                if (NearSystemColor(current,text)) glyph++;
+            }
+            double a = Luminance(previous), b = Luminance(current);
+            if ((Math.Max(a,b)+.05)/(Math.Min(a,b)+.05) < 3) continue;
+            if (y<4) top++; if (y>=idle.Height-4) bottom++;
+            if (x<4) left++; if (x>=idle.Width-4) right++;
+        }
+        int interior = (idle.Width-6)*(idle.Height-6);
+        bool highlighted = fill > interior/2 && glyph >= 15;
+        // A theme may draw a focus frame instead of filling the selected item.
+        bool framed = top >= idle.Width/3 && bottom >= idle.Width/3 && left >= idle.Height/3 && right >= idle.Height/3;
+        Console.WriteLine("Alt focus indicator: fill={0}/{1}, highlighted text={2}, changed border pixels T/B/L/R={3}/{4}/{5}/{6}",
+            fill,interior,glyph,top,bottom,left,right);
+        if (!highlighted && !framed) throw new Exception("Alt focus has neither the system highlight colors nor a contrasting frame.");
     }
 
     // Run only on a disposable GitHub-hosted interactive runner. Never change a developer's desktop.
@@ -117,9 +166,11 @@ public static partial class NativeMenuProbe {
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
             throw new Exception("The OS palette test requires a GitHub-hosted runner.");
         var previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
-        Console.WriteLine("ASV hwnd={0}, foreground={1}, DPI={2}",hwnd,GetForegroundWindow(),GetDpiForWindow(hwnd));
+        Console.WriteLine("ASV hwnd={0}, foreground={1}, DPI={2}, extended style=0x{3:X}",
+            hwnd,GetForegroundWindow(),GetDpiForWindow(hwnd),GetExtendedStyle(hwnd,-20).ToInt64());
+        var failures = new List<string>();
         CheckScreen(hwnd);
-        InspectPixels(hwnd,0,false,false); // The same rectangle must contain readable text before the switch.
+        CheckHeadings(hwnd,false,failures);
         Contrast original = ReadContrast(), dark = original;
         string scheme = Marshal.PtrToStringUni(original.Scheme);
         // WINDOW/WINDOWTEXT, 3DFACE/BTNTEXT, MENU/MENUTEXT, MENUBAR, HIGHLIGHT/HIGHLIGHTTEXT/MENUHILIGHT.
@@ -139,11 +190,17 @@ public static partial class NativeMenuProbe {
             Console.WriteLine("High contrast on. Window #{0:X6}, text #{1:X6}, menu #{2:X6}, text #{3:X6}.",
                 GetSysColor(5), GetSysColor(8), GetSysColor(4), GetSysColor(7));
             IntPtr bar = GetMenu(hwnd);
-            for (int i = 0; i < GetMenuItemCount(bar); i++) InspectPixels(hwnd,i,false);
-            Tap(pid, 0x12);
-            ExpectHighlight(bar, "F");
-            Thread.Sleep(120);
-            InspectPixels(hwnd, Find(bar,"F"),true);
+            CheckHeadings(hwnd,true,failures);
+            int file = Find(bar,"F");
+            using (var idle = CaptureItem(hwnd,file)) {
+                Tap(pid, 0x12);
+                ExpectHighlight(bar, "F");
+                Thread.Sleep(120);
+                try {
+                    InspectPixels(hwnd,file,true);
+                    using (var focused = CaptureItem(hwnd,file)) CheckFocusIndicator(idle,focused);
+                } catch (Exception error) { failures.Add("Alt focus: " + error.Message); }
+            }
             Tap(pid, 0x1b);
         } finally {
             Cancel(hwnd);
@@ -153,5 +210,6 @@ public static partial class NativeMenuProbe {
                 SetThreadDpiAwarenessContext(previousDpi);
             }
         }
+        if (failures.Count > 0) throw new Exception(string.Join(Environment.NewLine,failures));
     }
 }

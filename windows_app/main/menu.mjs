@@ -1,6 +1,5 @@
 import {createRequire} from 'node:module';
 import {actions} from '../renderer/study-core.mjs';
-import {followMenuContrast} from './menu-contrast.mjs';
 
 const MF_GRAYED = 0x0001, MF_POPUP = 0x0010, MF_SEPARATOR = 0x0800;
 const WM_COMMAND = 0x0111, WM_SYSCOMMAND = 0x0112, SC_KEYMENU = 0xF100;
@@ -26,6 +25,45 @@ const sections = [
   ]],
   ['ヘルプ(&H)', [command('updates','U','アップデートを確認…')]]
 ];
+
+function followMenuContrast(window, koffi, user32, hwnd, bar, redraw) {
+  const contrastInfo = koffi.struct({size:'uint32_t', flags:'uint32_t', defaultScheme:'uintptr_t'});
+  const menuInfo = koffi.struct({size:'uint32_t', mask:'uint32_t', style:'uint32_t', height:'uint32_t',
+    background:'uintptr_t', contextHelpId:'uint32_t', data:'uintptr_t'});
+  const parameters = user32.func('__stdcall','SystemParametersInfoW','int',
+    ['uint32_t','uint32_t',koffi.inout(koffi.pointer(contrastInfo)),'uint32_t']);
+  const setInfo = user32.func('__stdcall','SetMenuInfo','int',['uintptr_t',koffi.pointer(menuInfo)]);
+  const colorBrush = user32.func('uintptr_t __stdcall GetSysColorBrush(int)');
+  const setTheme = koffi.load('uxtheme.dll').func('int32_t __stdcall SetWindowTheme(uintptr_t, str16, str16)');
+  const SPI_GETHIGHCONTRAST = 0x0042, HCF_HIGHCONTRASTON = 1, COLOR_MENU = 4;
+  const MIM_BACKGROUND_AND_SUBMENUS = 0x80000002;
+  let contrast = false;
+  function apply() {
+    if (window.isDestroyed()) return;
+    const setting = {size:koffi.sizeof(contrastInfo)};
+    if (!parameters(SPI_GETHIGHCONTRAST,setting.size,setting,0)) return;
+    const active = (setting.flags & HCF_HIGHCONTRASTON) !== 0;
+    if (active !== contrast) {
+      // Keep USER's menu text, highlight and background on the same classic
+      // system palette; a window's themed non-client painting can mix palettes.
+      contrast = active;
+      setTheme(hwnd,active ? '' : null,active ? '' : null);
+      setInfo(bar,{size:koffi.sizeof(menuInfo),mask:MIM_BACKGROUND_AND_SUBMENUS,
+        background:active ? colorBrush(COLOR_MENU) : 0});
+    }
+    redraw(hwnd);
+  }
+  let pending = false;
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    setImmediate(() => { pending = false; apply(); });
+  }
+  // SetWindowTheme sends WM_THEMECHANGED itself. Re-read the flag after the
+  // broadcast so live contrast/theme switches neither recurse nor recreate menus.
+  for (const message of [0x0015,0x001A,0x031A]) window.hookWindowMessage(message,schedule);
+  apply();
+}
 
 export function installStudyMenu(window, sendCommand) {
   const koffi = createRequire(import.meta.url)('koffi');
@@ -64,7 +102,7 @@ export function installStudyMenu(window, sendCommand) {
     destroy(bar);  // Also destroys each attached popup.
     throw error;
   }
-  followMenuContrast(window,koffi,user32,hwnd,bar,sections.map(([title]) => title),redraw);
+  followMenuContrast(window,koffi,user32,hwnd,bar,redraw);
   // The attached HMENU and its submenus are owned by Windows until the window is destroyed.
   window.hookWindowMessage(WM_COMMAND, (wParam,lParam) => {
     if (lParam.readBigUInt64LE() !== 0n || wParam.readUInt16LE(2) !== 0) return;

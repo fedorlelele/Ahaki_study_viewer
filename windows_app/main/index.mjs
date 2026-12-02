@@ -10,6 +10,13 @@ import {createUpdater} from './updates.mjs';
 import {uploadAnswers} from './answer-upload.mjs';
 import {installStudyMenu} from './menu.mjs';
 
+if (process.platform === 'win32') {
+  // Windows paints the native menu into the top-level window's GDI surface.
+  // Keep that surface when Chromium creates the HWND, including on Windows 11.
+  const disabled = app.commandLine.getSwitchValue('disable-features').split(',').filter(Boolean);
+  app.commandLine.appendSwitch('disable-features',[...new Set([...disabled,'RemoveRedirectionBitmap'])].join(','));
+}
+
 const page = 'asv://local/renderer/index.html';
 protocol.registerSchemesAsPrivileged([{scheme:'asv',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const chatActions = new Set(['state','ackWelcome','history','signIn','selectAccount','signOut','models','selectModel','selectEffort','send','cancel','usage',
