@@ -4,9 +4,9 @@ window.mountDesktopDownloads = function () {
 
   const releases = "https://github.com/fedorlelele/Ahaki_study_viewer/releases/download/";
   const choices = [
-    ["Mac版（Intel・Apple Silicon共通）", "mac-v0.7.6/ASV-0.7.6.zip"],
-    ["Windows版（Intel・AMD、x64）", "windows-v0.5.5/ASV-Windows-0.5.5-x64-Setup.exe"],
-    ["Windows版（Snapdragonなど、ARM64）", "windows-v0.5.5/ASV-Windows-0.5.5-arm64-Setup.exe"]
+    ["Mac版（Intel・Apple Silicon共通）", "mac-v0.7.7/ASV-0.7.7.zip"],
+    ["Windows版（Intel・AMD、x64）", "windows-v0.5.6/ASV-Windows-0.5.6-x64-Setup.exe"],
+    ["Windows版（Snapdragonなど、ARM64）", "windows-v0.5.6/ASV-Windows-0.5.6-arm64-Setup.exe"]
   ];
   const list = document.createElement("ul");
   for (const [label, asset] of choices) {
