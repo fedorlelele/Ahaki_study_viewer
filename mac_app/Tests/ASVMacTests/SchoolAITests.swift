@@ -731,6 +731,22 @@ private actor SchoolWorkerFixture {
         XCTAssertThrowsError(try SchoolAI.chatMessages([], question: String(repeating: "長", count: 60001)))
     }
 
+    func testMixedOriginsUseNewestPublicationWithStableUndatedItems() throws {
+        let wire = """
+        [
+          {"id":"n1","source":"existing","question":"1","answer":"a"},
+          {"id":"older","source":"existing","question":"2","answer":"a","updated_at":"2026-11-01T10:00:00Z"},
+          {"id":"recent-a","source":"existing","question":"3","answer":"a","published_at":"2026-12-01T10:00:00.125Z"},
+          {"id":"recent-b","source":"existing","question":"4","answer":"a","published_at":"2026-12-01T19:00:00.125+09:00"},
+          {"id":"newest","source":"shared","question":"5","answer":"a","published_at":"2026-12-01T10:00:00.126Z"},
+          {"id":"web","source":"shared","question":"6","answer":"a","created_at":"2026-11-21T10:00:00+00:00"},
+          {"id":"n2","source":"shared","question":"7","answer":"a","published_at":"unknown"}
+        ]
+        """
+        let items = try JSONDecoder().decode([StudyQA].self, from: Data(wire.utf8))
+        XCTAssertEqual(StudyQA.newestFirst(items).map(\.id), ["newest","recent-a","recent-b","web","older","n1","n2"])
+    }
+
     func testGuestReadsBothCollectionsWithoutToken() async throws {
         let (school, worker) = setup()
         let beginner = try await school.publicQA("A01-001", collection: .beginner)

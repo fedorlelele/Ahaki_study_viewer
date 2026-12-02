@@ -73,6 +73,7 @@ function start() {
   const bank = createQuestionBank({directory:userData, contract:createRequire(import.meta.url)(contractPath),
     bundledPath:join(app.isPackaged ? process.resourcesPath : join(root,'resources'),'ASVQuestions.json')});
   handle('study:home',bank.home);
+  handle('study:deep-dive',bank.deepDive);
   handle('study:sync',() => process.env.ASV_TEST_OFFLINE === '1'
     ? Promise.reject(new Error('オフラインです。')) : bank.sync());
   handle('link:open',openLink);

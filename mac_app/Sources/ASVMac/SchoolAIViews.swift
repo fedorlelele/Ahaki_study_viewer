@@ -1,3 +1,4 @@
+import ASVData
 import ASVChat
 import SwiftUI
 
@@ -205,20 +206,24 @@ struct TurnSharingView: View {
 struct QAContent: View {
     let item: StudyQA
     var collection: StudyQACollection = .community
+    @EnvironmentObject private var settings: Preferences
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(collection.label).fontWeight(.medium)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("質問").bold()
+        VStack(alignment: .leading, spacing: 5) {
+            Text(collection == .beginner ? "事前生成" : "利用者の質問")
+                .font(settings.family.font(size: max(12, settings.size * 0.64)))
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(collection.label)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("質問").font(settings.family.font(size: max(12, settings.size * 0.7), bold: true)).fixedSize()
                 Text(verbatim: item.question).bold().textSelection(.enabled)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text(verbatim: "質問。" + item.question))
             .accessibilityAddTraits(.isHeader)
             Divider().accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("回答").bold()
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("回答").font(settings.family.font(size: max(12, settings.size * 0.7), bold: true)).fixedSize()
                 Text(verbatim: item.answer).textSelection(.enabled)
             }
             .accessibilityElement(children: .combine)
@@ -228,11 +233,91 @@ struct QAContent: View {
     }
 }
 
-struct PublicStudyQA: View {
+struct QuestionSupplements: View {
+    let problem: ExamQuestion
+    @EnvironmentObject private var settings: Preferences
+    @State private var selected: Section?
+
+    private enum Section: String {
+        case qa = "みんなのQ&A"
+        case deepDive = "深掘り解説"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                button(.qa)
+                button(.deepDive)
+            }
+            switch selected {
+            case .qa: PublicStudyQA(serial: problem.id)
+            case .deepDive: SavedDeepDive(problem: problem)
+            case nil: EmptyView()
+            }
+        }
+    }
+
+    private func button(_ section: Section) -> some View {
+        Button { selected = selected == section ? nil : section } label: {
+            Text(section.rawValue)
+                .font(settings.font(-3, bold: selected == section))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 5).padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(StudyRowButtonStyle())
+        .accessibilityValue(selected == section ? "展開中" : "折りたたみ中")
+    }
+}
+
+private struct SavedDeepDive: View {
+    let problem: ExamQuestion
+    @EnvironmentObject private var study: StudySession
+    @EnvironmentObject private var settings: Preferences
+    @State private var explanation: StudyDeepDive?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if failed {
+                Text(explanation == nil ? "深掘り解説を読み込めませんでした。" : "このMacに保存した深掘り解説を表示しています。")
+                Button("再読み込み") { retry += 1 }
+            }
+            if let explanation {
+                Text("深掘り解説").font(settings.font(0, bold: true)).accessibilityAddTraits(.isHeader)
+                ChatMarkdownView(text: explanation.explanation)
+            } else if loading {
+                ProgressView("深掘り解説を読み込み中")
+            } else if !failed {
+                Text("この問題にはまだ深掘り解説がありません。")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: retry) {
+            explanation = study.savedDeepDive(for: problem)
+            failed = false
+            loading = true
+            do {
+                let result = try await study.refreshDeepDive(problem.id)
+                try Task.checkCancellation()
+                explanation = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+            loading = false
+        }
+    }
+}
+
+private struct PublicStudyQA: View {
     let serial: String
     @EnvironmentObject private var school: SchoolAI
-    @State private var expanded = false
-    @State private var items = [StudyQACollection: [StudyQA]]()
+    @State private var items = [StudyQA]()
     @State private var loaded = false
     @State private var error = ""
     @State private var retry = 0
@@ -240,46 +325,42 @@ struct PublicStudyQA: View {
     @State private var isWithdrawing = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                if !error.isEmpty {
-                    Text(error)
-                    Button("再読み込み") { retry += 1 }
-                }
-                if !loaded {
-                    ProgressView("Q&Aを読み込み中")
-                } else if error.isEmpty && items.values.allSatisfy(\.isEmpty) {
-                    Text("この問題にはまだQ&Aがありません。")
-                }
-                ForEach(StudyQACollection.allCases, id: \.self) { collection in
-                    ForEach(items[collection] ?? []) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            QAContent(item: item, collection: collection)
-                            if collection == .community, item.can_withdraw == true || item.mine == true {
-                                Button("このQ&Aを取り下げる") { withdrawing = item }.disabled(isWithdrawing)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 10) {
+            if !error.isEmpty {
+                Text(error)
+                Button("再読み込み") { retry += 1 }
+            }
+            if !loaded {
+                ProgressView("Q&Aを読み込み中")
+            } else if error.isEmpty && items.isEmpty {
+                Text("この問題にはまだQ&Aがありません。")
+            }
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    QAContent(item: item, collection: item.source == "existing" ? .beginner : .community)
+                    if item.source == "shared", item.can_withdraw == true || item.mine == true {
+                        Button("このQ&Aを取り下げる") { withdrawing = item }.disabled(isWithdrawing)
                     }
                 }
-            }.padding(.vertical, 8)
-        } label: { Text("みんなのQ&A") }
-        .disclosureGroupStyle(FullWidthDisclosureStyle())
-        .task(id: "\(expanded)-\(serial)-\(school.currentAccount ?? "")-\(school.publicRevision)-\(retry)") {
-            guard expanded else { return }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding(.vertical, 4)
+        .task(id: "\(serial)-\(school.currentAccount ?? "")-\(school.publicRevision)-\(retry)") {
             loaded = false
-            items = [:]
+            items = []
             error = ""
+            var combined = [StudyQA]()
             for collection in StudyQACollection.allCases {
                 do {
                     let next = try await school.publicQA(serial, collection: collection)
                     try Task.checkCancellation()
-                    items[collection] = next
+                    combined.append(contentsOf: next)
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.error += (self.error.isEmpty ? "" : "\n") + collection.label + "のQ&Aを読み込めません。" + error.localizedDescription
                 }
             }
+            items = StudyQA.newestFirst(combined)
             loaded = true
         }
         .alert("このQ&Aを取り下げますか？", isPresented: Binding(get: { withdrawing != nil }, set: { if !$0 { withdrawing = nil } }),

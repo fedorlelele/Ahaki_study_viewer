@@ -12,7 +12,7 @@ FIELDS = (
     "serial", "exam_type", "exam_session", "subject", "case_text", "stem", "choices",
     "answer_index", "answer_indices", "answer_none", "answer_variants", "answer_notes",
     "explanation_latest", "explanation_latest_model_name", "explanation_latest_review_status",
-    "tags", "subtopics",
+    "tags", "subtopics", "deep_dive",
 )
 
 

@@ -102,3 +102,24 @@ test('an offline app upgrade can start from a newer bundled publication', async 
   assert.equal(bank.syncedAt,undefined);
   assert.equal(bank.questions[0].explanation_latest,'新版の解説');
 });
+
+test('deep dive uses anonymous GET, retains offline material and honors an authoritative removal', async t => {
+  const options = await setup(t);
+  const serial = questions[0].serial;
+  await writeFile(options.bundledPath, JSON.stringify({manifest,questions:questions.map((q,i)=>i?q:{...q,deep_dive:{explanation:'同梱の解説'}})}));
+  const offline = () => { throw Error('offline'); };
+  const stored = createQuestionBank({...options,fetcher:offline});
+  assert.deepEqual(await stored.deepDive(serial),{text:'同梱の解説',cached:true});
+  const bank = createQuestionBank({...options,fetcher:async (url,request)=>{
+    assert.match(url, /\/ai\/deep_dive\?serial=A01-001$/);
+    assert.equal(request.method ?? 'GET','GET');
+    assert.equal(request.headers,undefined);
+    return Response.json({found:true,data:{serial,explanation:'最新版'}});
+  }});
+  assert.throws(()=>bank.deepDive('../A01-001'));
+  assert.deepEqual(await bank.deepDive(serial),{text:'最新版',cached:false});
+  assert.deepEqual(await stored.deepDive(serial),{text:'最新版',cached:true});
+  const missing = createQuestionBank({...options,fetcher:async()=>Response.json({found:false})});
+  assert.deepEqual(await missing.deepDive(serial),{text:'',cached:false});
+  assert.deepEqual(await stored.deepDive(serial),{text:'',cached:true});
+});

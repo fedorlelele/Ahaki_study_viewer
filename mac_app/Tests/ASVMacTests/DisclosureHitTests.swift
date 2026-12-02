@@ -1,3 +1,4 @@
+import ASVData
 import AppKit
 import PDFKit
 import SwiftUI
@@ -8,7 +9,9 @@ final class DisclosureHitTests: XCTestCase {
     @MainActor func testQARendersItsOriginThenQuestionThenAnswer() throws {
         _ = NSApplication.shared
         let item = StudyQA(id: "example", question: "例の設問", answer: "例の解答", source: "shared", mine: nil, can_withdraw: nil)
-        let view = QAContent(item: item).frame(width: 340).environment(\.strongStudyBorders, true)
+        let settings = Preferences()
+        let view = QAContent(item: item).font(settings.font()).frame(width: 340)
+            .environmentObject(settings).environment(\.strongStudyBorders, true)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -19,10 +22,44 @@ final class DisclosureHitTests: XCTestCase {
         let pdf = try XCTUnwrap(PDFDocument(data: host.dataWithPDF(inside: host.bounds)))
         let announcement = try XCTUnwrap(pdf.string)
         var remaining = announcement[...]
-        for label in ["利用者の質問から生成", "質問", "例の設問", "回答", "例の解答"] {
+        for label in ["利用者の質問", "質問", "例の設問", "回答", "例の解答"] {
             let range = try XCTUnwrap(remaining.range(of: label), "読み上げ要素: " + announcement)
             remaining = remaining[range.upperBound...]
         }
+    }
+
+    @MainActor func testQALabelSizeAndAdjacentDeepDiveButtonsAtLargeText() throws {
+        _ = NSApplication.shared
+        let suite = "test.asv.qa.layout." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = Preferences(defaults: defaults)
+        settings.size = 40
+        let problem = try JSONDecoder().decode(ExamQuestion.self, from: Data("""
+        {"serial":"A01-001","exam_type":"試験","exam_session":1,"subject":"科目","stem":"問","choices":["甲"],"answer_index":1}
+        """.utf8))
+        let item = StudyQA(id: "qa", question: "設問本文", answer: "解答本文", source: "existing", mine: nil, can_withdraw: nil)
+        let view = VStack {
+            QuestionSupplements(problem: problem)
+            QAContent(item: item, collection: .beginner)
+        }.frame(width: 520).font(settings.font()).environmentObject(settings)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 430),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        let pdf = try XCTUnwrap(PDFDocument(data: host.dataWithPDF(inside: host.bounds)))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        func rect(_ label: String) throws -> CGRect {
+            try XCTUnwrap(pdf.findString(label, withOptions: []).first, label).bounds(for: page)
+        }
+        let qa = try rect("みんなのQ&A"), deepDive = try rect("深掘り解説")
+        XCTAssertEqual(qa.midY, deepDive.midY, accuracy: 3)
+        XCTAssertLessThan(qa.maxX, deepDive.minX)
+        XCTAssertLessThan(try rect("事前生成").height, try rect("設問本文").height * 0.8)
+        XCTAssertLessThan(try rect("回答").height, try rect("解答本文").height * 0.85)
     }
 
     @MainActor func testClickingTheDisclosureIndicatorLabelAndTrailingSpace() throws {

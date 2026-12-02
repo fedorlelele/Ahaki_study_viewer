@@ -41,7 +41,7 @@ export function mountChat(window, panel, api) {
     <header class="chat-head">
       <h2 id="chat-title">AIに質問</h2>
       <button id="chat-settings-open" type="button" aria-haspopup="dialog" aria-controls="chat-options" aria-label="チャット設定">設定</button>
-      <button id="chat-close" type="button" aria-label="チャットを閉じる">閉じる</button>
+      <button id="chat-close" type="button" aria-label="チャットを閉じて問題に戻る"><span class="chat-close-wide">閉じる</span><span class="chat-close-narrow">問題に戻る</span></button>
     </header>
     <dialog id="chat-options" aria-labelledby="chat-options-title">
       <div class="dialog-header"><h2 id="chat-options-title">チャット設定</h2>

@@ -2,13 +2,13 @@ import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {validateSnapshot} from '../renderer/study-core.mjs';
-import {publicKey, supabaseURL} from './cloud-config.mjs';
+import {publicKey, supabaseURL, workerURL} from './cloud-config.mjs';
 
 const pages = 'https://fedorlelele.github.io/Ahaki_study_viewer/output/web/';
 const webFields = ['serial','exam_type','exam_session','subject','case_text','stem','choices',
   'answer_index','answer_indices','answer_none','answer_variants','answer_notes','override_updated_at',
   'explanation_latest','explanation_latest_source','explanation_latest_model_name',
-  'explanation_latest_review_status','tags','subtopics'];
+  'explanation_latest_review_status','tags','subtopics','deep_dive'];
 const pageSize = 500;
 
 function checkedManifest(manifest) {
@@ -150,8 +150,44 @@ export function createQuestionBank({directory, bundledPath, contract, fetcher = 
     base = nextBase; etag = nextEtag; current = next; currentRevision = nextRevision; syncedAt = nextTime;
     return {snapshot:changed ? current : null, syncedAt};
   }
+  const deepRequests = new Map();
+  async function readDeepDive(serial) {
+    const path = join(directory, 'deep-dives', serial + '.md');
+    let text;
+    try {
+      const response = await fetcher(workerURL + '/ai/deep_dive?serial=' + serial, {
+        redirect:'error', signal:AbortSignal.timeout(10000)
+      });
+      const data = await jsonBody(response, 1024 * 1024);
+      if (data?.found === false) text = '';
+      else if (data?.found === true && data.data?.serial === serial &&
+               typeof data.data.explanation === 'string' && data.data.explanation.trim()) text = data.data.explanation;
+      else throw new Error('深掘り解説の形式を確認できません。');
+    } catch {
+      const saved = await readFile(path, 'utf8').catch(() => null);
+      if (saved !== null) return {text:saved, cached:true};
+      const snapshot = await home();
+      const stored = snapshot.questions.find(question => question.serial === serial)?.deep_dive;
+      const bundled = typeof stored === 'string' ? stored : stored?.explanation;
+      if (typeof bundled === 'string' && bundled.trim()) return {text:bundled, cached:true};
+      throw new Error('深掘り解説を読み込めませんでした。接続を確認して、もう一度開いてください。');
+    }
+    const temporary = path + '.' + randomUUID();
+    try {
+      await mkdir(join(directory,'deep-dives'),{recursive:true});
+      await writeFile(temporary,text,{flag:'wx'});
+      await rename(temporary,path);
+    } catch { /* A read-only data directory still allows online viewing. */ }
+    finally { await rm(temporary,{force:true}).catch(() => {}); }
+    return {text, cached:false};
+  }
   return {
     home,
+    deepDive(serial) {
+      if (typeof serial !== 'string' || !/^[AB]\d{2}-\d{3}$/.test(serial)) throw new Error('問題番号を確認してください。');
+      if (!deepRequests.has(serial)) deepRequests.set(serial,readDeepDive(serial).finally(() => deepRequests.delete(serial)));
+      return deepRequests.get(serial);
+    },
     sync() {
       syncing ??= refresh().finally(() => { syncing = undefined; });
       return syncing;

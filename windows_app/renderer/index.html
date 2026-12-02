@@ -63,10 +63,19 @@
             <div id="explanation-wrap"><h4 id="explanation-title">解説</h4><textarea id="explanation" class="reading-text" aria-labelledby="explanation-title" aria-readonly="true" rows="1" spellcheck="false"></textarea></div>
             <button id="retry">もう一度解く</button>
           </section>
-          <details class="public-qa" data-collection="community"><summary>みんなのQ&amp;A</summary>
+          <div class="study-resources" role="group" aria-label="問題の学習資料">
+            <button type="button" id="community-open" aria-controls="community-panel" aria-expanded="false">みんなのQ&amp;A</button>
+            <button type="button" id="deep-open" aria-controls="deep-panel" aria-expanded="false">深掘り解説</button>
+          </div>
+          <section id="community-panel" class="public-qa" data-collection="community" aria-labelledby="community-open" hidden>
             <p id="community-status" role="status"></p><div class="qa-items"></div>
             <button type="button">みんなのQ&amp;Aを更新</button>
-          </details>
+          </section>
+          <section id="deep-panel" aria-labelledby="deep-open" hidden>
+            <p id="deep-status" role="status"></p>
+            <button id="deep-reading-mode" type="button" aria-pressed="false" hidden>カーソルで読む</button>
+            <div id="deep-body" class="chat-markdown"></div>
+          </section>
           <button id="ask" class="ask" aria-controls="chat-panel">この問題について質問</button>
           <nav aria-label="問題の移動" id="question-nav">
             <button id="prev">前の問題</button><span id="position"></span><button id="next">次の問題</button>

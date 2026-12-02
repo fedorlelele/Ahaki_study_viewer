@@ -10,6 +10,7 @@ function subscribe(channel, listener) {
 contextBridge.exposeInMainWorld('asv', {
   answers: {upload: (anonId, events) => ipcRenderer.invoke('answers:upload', anonId, events)},
   home: () => ipcRenderer.invoke('study:home'),
+  deepDive: serial => ipcRenderer.invoke('study:deep-dive', serial),
   syncQuestions: () => ipcRenderer.invoke('study:sync'),
   openExternal: url => ipcRenderer.invoke('link:open',url),
   speech:{

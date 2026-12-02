@@ -146,9 +146,13 @@ async function checkDesktopSharing(session, page) {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     const school = {...original.school,connected:false,eligible:false,mode:null,schoolAutoConsent:false,personalMode:null,personalSettingsAvailable:false,personalWebAvailable:true,schoolWeb:null,personalWeb:null};
     const state = {...original,provider:'personal',school};
-    const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
+    const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。',published_at:'2026-12-02T00:30:00Z'};
     const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
     globalThis.asvSmokePublication = [];
+    contents.ipc.handle('study:deep-dive',(_e,serial) => {
+      if (serial !== 'A01-001') throw new Error('Unexpected deep-dive problem');
+      return {text:'## 学習の要点\n\n詳しい説明を読みます。', cached:false};
+    });
     const updateTurn = () => contents.send('chat:changed',{type:'turn',accountId:state.activeAccountId,problemId:'A01-001',turn});
     contents.ipc.handle('chat:request',(_e,name,payload) => {
       if (name === 'schoolSendCode') school.otpEmail = payload.email.trim().toLowerCase();
@@ -175,7 +179,10 @@ async function checkDesktopSharing(session, page) {
         turn.sharing = {status:'published',item}; updateTurn();
       }
       if (name === 'publicQA') return payload.collection === 'community'
-        ? [item] : [{id:'existing-1',question:'教材の質問ですか？',answer:'教材の回答です。'}];
+        ? [{id:'legacy',question:'時刻なし',answer:'旧資料'},item,
+           {id:'old-web',question:'旧Webの質問',answer:'旧Webの回答',created_at:'2026-11-01T00:00:00Z'}]
+        : [{id:'existing-1',question:'教材の質問ですか？',answer:'教材の回答です。',published_at:'2026-10-02T00:00:00Z'},
+           {id:'existing-2',question:'同時刻の教材2',answer:'教材2の回答',published_at:'2026-10-02T00:00:00Z'}];
       return state;
     });
     contents.send('chat:changed',{type:'state',state});
@@ -230,23 +237,41 @@ async function checkDesktopSharing(session, page) {
     await page.getByText('みんなのQ&Aに登録しました。',{exact:true}).waitFor();
     assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate','approve']);
     const panel = page.locator('.public-qa');
-    await panel.locator('summary').press('Enter');
-    for (const [index,origin,expected] of [[1,'事前に自動生成','教材の回答です。'],[2,'利用者の質問から生成','公開する回答です。']]) {
-      const article = panel.getByRole('article').filter({has:page.getByRole('heading',{name:new RegExp(origin)})});
+    await page.locator('#community-open').press('Enter');
+    await panel.getByRole('textbox',{name:'質問 5',exact:true}).waitFor();
+    assert.deepEqual(await panel.locator('.qa-field:first-of-type textarea').evaluateAll(fields=>fields.map(field=>field.value)),
+      ['共有する質問ですか？','旧Webの質問','教材の質問ですか？','同時刻の教材2','時刻なし']);
+    for (const [index,origin,expected] of [[1,'利用者の質問から生成','公開する回答です。'],[3,'事前に自動生成','教材の回答です。']]) {
+      const article = panel.getByRole('article').filter({has:page.getByRole('heading',{name:'Q&A ' + index + '　' + origin,exact:true})});
       await article.waitFor();
       assert.deepEqual(await article.locator('.qa-field > strong').allTextContents(),['質問','回答']);
+      assert.ok(await article.evaluate(el => parseFloat(getComputedStyle(el.querySelector('h3')).fontSize) < parseFloat(getComputedStyle(el.querySelector('textarea')).fontSize)));
       const answer = panel.getByRole('textbox',{name:'回答 '+index,exact:true});
       assert.equal(await answer.inputValue(),expected);
       await answer.press('Home');
       await answer.press('ArrowRight');
       assert.equal(await answer.evaluate(el => el.selectionStart),1);
     }
-    await panel.locator('summary').press('Enter');
+    const qaButton = page.locator('#community-open'), deepButton = page.locator('#deep-open');
+    await qaButton.focus(); await qaButton.press('Tab');
+    assert.ok(await deepButton.evaluate(el => el === document.activeElement));
+    const qaRect = await qaButton.boundingBox(), deepRect = await deepButton.boundingBox();
+    assert.ok(Math.abs(qaRect.y - deepRect.y) < 2 && qaRect.x < deepRect.x);
+    await deepButton.press('Enter');
+    assert.ok(await panel.isHidden());
+    await page.locator('#deep-body').getByRole('heading',{name:'学習の要点'}).waitFor();
+    await page.locator('#deep-reading-mode').press('Enter');
+    const caret = page.locator('#deep-body textarea');
+    assert.match(await caret.inputValue(),/詳しい説明/);
+    await caret.press('Home'); await caret.press('ArrowRight');
+    assert.equal(await caret.evaluate(el => el.selectionStart),1);
+    await deepButton.press('Enter');
   } finally {
     await session.evaluate(({BrowserWindow}, original) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents;
       contents.ipc.removeHandler('chat:request');
       contents.send('chat:changed',{type:'state',state:original});
+      contents.ipc.removeHandler('study:deep-dive');
       delete globalThis.asvSmokePublication;
     },previous);
   }

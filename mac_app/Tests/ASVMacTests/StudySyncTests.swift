@@ -99,6 +99,42 @@ final class StudySyncTests: XCTestCase {
                                publishableKey: "test", rules: rules, transport: transport)
     }
 
+    func testDeepDiveReadsOnlyPublicDataAndKeepsTheLastConfirmedResultOffline() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sync = QuestionSync(directory: dir)
+        let question = try JSONDecoder().decode(ExamQuestion.self, from: Data("""
+        {"serial":"A01-001","exam_type":"試験","exam_session":1,"subject":"科目","stem":"問","choices":["甲"],"answer_index":1,
+         "deep_dive":{"explanation":"元の教材"}}
+        """.utf8))
+        func api(_ reply: String) throws -> StudyWebService {
+            try service { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/ai/deep_dive")
+                XCTAssertEqual(request.url?.query, "serial=A01-001")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertNil(request.httpBody)
+                return (Data(reply.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        XCTAssertEqual(sync.savedDeepDive(for: question)?.explanation, "元の教材")
+        let refreshed = try await sync.refreshDeepDive(question.id, using: api("""
+        {"found":true,"data":{"serial":"A01-001","explanation":"# 新しい解説"}}
+        """))
+        XCTAssertEqual(refreshed?.explanation, "# 新しい解説")
+        let reopened = QuestionSync(directory: dir)
+        XCTAssertEqual(reopened.savedDeepDive(for: question)?.explanation, "# 新しい解説")
+        do {
+            _ = try await reopened.refreshDeepDive(question.id, using: api("""
+            {"found":true,"data":{"serial":"A02-002","explanation":"別の問題"}}
+            """))
+            XCTFail("別の問題の解説を返さない")
+        } catch {}
+        XCTAssertEqual(reopened.savedDeepDive(for: question)?.explanation, "# 新しい解説")
+        _ = try await reopened.refreshDeepDive(question.id, using: api(#"{"found":false}"#))
+        XCTAssertNil(reopened.savedDeepDive(for: question))
+    }
+
     func testCorrectedBankWorksOfflineAndFailedRefreshPreservesSnapshot() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

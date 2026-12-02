@@ -1,3 +1,5 @@
+import {renderMarkdown, spokenMarkdown} from './chat-markdown.mjs'
+
 // Expose a real caret to PC-Talker. Chromium prevents arrow-key navigation in
 // native read-only textareas, so protect these display fields via input events.
 export function readingField(document, label, value) {
@@ -165,7 +167,7 @@ export function mountSchool(window, invoke, receive) {
     if (needsConsent && !prompted.has(provider) && !state.busy) present(provider)
   }
   function mountCollection(panel) {
-    const summary = panel.querySelector('summary'), label = summary.textContent
+    const trigger = get('community-open'), label = trigger.textContent
     const status = panel.querySelector('[role="status"]'), parent = panel.querySelector('.qa-items')
     const reload = panel.querySelector('button')
     let revision = 0
@@ -173,23 +175,30 @@ export function mountSchool(window, invoke, receive) {
       const version = ++revision, serial = problem
       parent.replaceChildren()
       status.textContent = ''
-      if (!serial || !panel.open) return
+      if (!serial || panel.hidden) return
       status.textContent = label + 'を読み込み中…'
       try {
         const groups = [['beginner','事前に自動生成'], ['community','利用者の質問から生成']]
         const results = await Promise.allSettled(groups.map(([collection]) => invoke('publicQA',{problemId:serial,collection})))
-        if (revision !== version || !panel.open) return
+        if (revision !== version || panel.hidden) return
         const items = [], failed = []
         for (const [index, result] of results.entries()) {
           const [collection, origin] = groups[index]
           if (result.status === 'fulfilled') {
-            for (const item of result.value) items.push({item, origin, collection})
+            for (const item of result.value) {
+              const date = Date.parse(item.published_at || item.created_at)
+              items.push({item, origin, collection, date:Number.isFinite(date) ? date : -Infinity})
+            }
           } else failed.push(origin + 'の読み込みに失敗しました。')
         }
         status.textContent = (items.length ? items.length + '件。' : (failed.length ? '' : 'この問題のQ&Aはまだありません。')) + failed.join(' ')
+        // For equal or unknown dates, keep the source's order (including the order within a prepared set).
+        items.sort((left,right) => left.date === right.date ? 0 : right.date - left.date)
         for (const [i,{item,origin,collection}] of items.entries()) {
           const article = doc.createElement('article'), title = doc.createElement('h3')
-          title.textContent = 'Q&A ' + (i + 1) + '　' + origin
+          title.className = 'qa-origin'
+          title.setAttribute('aria-label','Q&A ' + (i + 1) + '　' + origin)
+          title.textContent = collection === 'beginner' ? '事前生成' : '利用者の質問'
           article.append(title,...qaFields(doc,item,'質問 ' + (i+1),'回答 ' + (i+1)))
           if (collection === 'community' && (item.can_withdraw || item.mine)) {
             const undo = doc.createElement('button')
@@ -199,23 +208,69 @@ export function mountSchool(window, invoke, receive) {
               if (!window.confirm('このQ&Aを全利用者の一覧から取り下げますか？')) return
               undo.disabled = true
               if (!await action('withdrawQA',{id:item.id,problemId:serial},status.id)) undo.disabled = false
-              else if (problem === serial && panel.open && doc.activeElement === doc.body) summary.focus()
+              else if (problem === serial && !panel.hidden && doc.activeElement === doc.body) trigger.focus()
             })
             article.append(undo)
           }
           parent.append(article)
         }
-      } catch (error) { if (revision === version && panel.open) status.textContent = errorText(error) }
+      } catch (error) { if (revision === version && !panel.hidden) status.textContent = errorText(error) }
     }
-    panel.addEventListener('toggle',refresh)
     reload.addEventListener('click',refresh)
     return refresh
   }
   const refreshCommunity = mountCollection(doc.querySelector('[data-collection="community"]'))
+  const deepPanel = get('deep-panel'), deepStatus = get('deep-status'), deepBody = get('deep-body')
+  const readingMode = get('deep-reading-mode')
+  let deepRevision = 0, explanation = ''
+  function renderDeepDive(useCaret) {
+    readingMode.setAttribute('aria-pressed',String(useCaret))
+    if (useCaret) {
+      const field = readingField(doc,'深掘り解説の本文',spokenMarkdown(doc,explanation))
+      deepBody.replaceChildren(field)
+      field.focus()
+    } else deepBody.replaceChildren(renderMarkdown(doc,explanation))
+  }
+  async function refreshDeepDive() {
+    const revision = ++deepRevision
+    explanation = ''
+    deepBody.replaceChildren()
+    deepStatus.textContent = ''
+    readingMode.hidden = true
+    if (!problem || deepPanel.hidden) return
+    deepStatus.textContent = '深掘り解説を読み込み中…'
+    try {
+      const result = await window.asv.deepDive(problem)
+      if (revision !== deepRevision) return
+      explanation = result.text
+      if (!explanation) { deepStatus.textContent = 'この問題にはまだ深掘り解説がありません。'; return }
+      deepStatus.textContent = result.cached ? '端末に保存した深掘り解説を表示しています。' : ''
+      readingMode.hidden = false
+      renderDeepDive(false)
+    } catch (error) { if (revision === deepRevision) deepStatus.textContent = errorText(error) }
+  }
+  readingMode.addEventListener('click',() => renderDeepDive(readingMode.getAttribute('aria-pressed') !== 'true'))
+  deepBody.addEventListener('click',event => {
+    const link = event.target.closest('a[href]')
+    if (!link) return
+    event.preventDefault()
+    window.asv.openExternal(link.href).catch(error => { deepStatus.textContent = errorText(error) })
+  })
+  const resources = [ [get('community-open'),get('community-panel'),refreshCommunity], [get('deep-open'),deepPanel,refreshDeepDive] ]
+  for (const [trigger,panel] of resources) trigger.addEventListener('click',() => {
+    const opening = panel.hidden
+    for (const [button,section,refresh] of resources) {
+      const active = opening && section === panel
+      section.hidden = !active
+      button.setAttribute('aria-expanded',String(active))
+      void refresh()
+    }
+  })
   window.addEventListener('asv:problem',event => {
     const serial = event.detail?.question?.serial || ''
     if (problem === serial) return
     problem = serial
+    void refreshDeepDive()
     void refreshCommunity()
   })
   window.addEventListener('asv:qa-changed',event => {

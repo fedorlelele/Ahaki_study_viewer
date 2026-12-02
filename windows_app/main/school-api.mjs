@@ -1,9 +1,9 @@
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {publicKey, supabaseURL} from './cloud-config.mjs'
+import {publicKey, supabaseURL, workerURL} from './cloud-config.mjs'
 
-const worker = 'https://ahaki-api.fedorp4pdk.workers.dev/desktop-ai'
+const worker = workerURL + '/desktop-ai'
 const modes = new Set(['auto', 'review', 'off'])
 
 export function schoolStore(directory, safeStorage) {

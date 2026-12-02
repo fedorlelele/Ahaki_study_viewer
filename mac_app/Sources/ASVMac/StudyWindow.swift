@@ -39,12 +39,15 @@ struct StudyWindow: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let conversationOnly = chatVisible && model.current != nil && geometry.size.width < max(740, 322 + settings.size * 14)
             HSplitView {
-                studyContent
-                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                if !conversationOnly {
+                    studyContent
+                        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                }
                 if chatVisible, let problem = model.current {
                     // Keep the problem visible; use the remaining width for large text or a dragged divider.
-                    let availableWidth = max(280, geometry.size.width - 322)
+                    let availableWidth = conversationOnly ? geometry.size.width : max(280, geometry.size.width - 322)
                     StudyChatSidebar(problem: problem, focusRequest: chatFocusRequest, close: closeChat)
                         .frame(minWidth: min(availableWidth, max(300, settings.size * 14)),
                                idealWidth: min(availableWidth, max(380, settings.size * 17)),

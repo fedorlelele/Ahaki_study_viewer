@@ -66,7 +66,7 @@ struct QuestionReader: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).studyBoundary(inset: 10)
             }
             Divider()
-            PublicStudyQA(serial: problem.id)
+            QuestionSupplements(problem: problem).id(problem.id)
             Button(action: ask) { Label("この問題について質問", systemImage: "bubble.left.and.bubble.right") }
                 .font(settings.font(-3))
         }.font(settings.font()).lineSpacing(settings.spacing)

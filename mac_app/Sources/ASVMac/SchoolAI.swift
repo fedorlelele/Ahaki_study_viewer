@@ -103,10 +103,24 @@ struct StudyQA: Decodable, Identifiable {
     let id: String
     let question: String
     let answer: String
+    var published_at: String?
+    var created_at: String?
+    var updated_at: String?
     let source: String?
     let mine: Bool?
     let can_withdraw: Bool?
     var web_share_revision: UUID?
+
+    static func newestFirst(_ items: [Self]) -> [Self] {
+        let regular = Date.ISO8601FormatStyle()
+        let precise = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return items.map { item in
+            let date = [item.published_at, item.created_at, item.updated_at].compactMap { $0 }.lazy.compactMap {
+                (try? precise.parse($0)) ?? (try? regular.parse($0))
+            }.first
+            return (item, date ?? .distantPast)
+        }.sorted { $0.1 > $1.1 }.map { $0.0 }
+    }
 }
 
 /// Own each personal OAuth session and transcript under the ASV identity currently using this Mac.

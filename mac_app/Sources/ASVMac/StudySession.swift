@@ -184,6 +184,12 @@ extension ExamQuestion {
         } catch { self.error = error.localizedDescription }
     }
 
+    func savedDeepDive(for question: ExamQuestion) -> StudyDeepDive? { catalog.savedDeepDive(for: question) }
+
+    func refreshDeepDive(_ serial: String) async throws -> StudyDeepDive? {
+        try await catalog.refreshDeepDive(serial, using: service())
+    }
+
     func monitor() async {
         await load()
         guard !Task.isCancelled else { return }

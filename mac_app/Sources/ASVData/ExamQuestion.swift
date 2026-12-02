@@ -13,6 +13,7 @@ public struct ExamQuestion: Identifiable, Decodable, Sendable {
     public let answerNone: Bool
     public let answerNote: String
     public let explanation: String
+    public let deepDive: StudyDeepDive?
     public let explanationModel: String
     public let reviewStatus: String
     public let tags: [String]
@@ -32,6 +33,7 @@ public struct ExamQuestion: Identifiable, Decodable, Sendable {
         case variants = "answer_variants", indices = "answer_indices", index = "answer_index"
         case answerNone = "answer_none", notes = "answer_notes"
         case explanation = "explanation_latest", model = "explanation_latest_model_name"
+        case deepDive = "deep_dive"
         case reviewStatus = "explanation_latest_review_status", tags, subtopics
     }
 
@@ -67,6 +69,7 @@ public struct ExamQuestion: Identifiable, Decodable, Sendable {
         }
         answerNote = notes.filter { !$0.isEmpty && !$0.contains("点字") }.joined(separator: " / ")
         explanation = try row.decodeIfPresent(String.self, forKey: .explanation) ?? ""
+        deepDive = try? row.decode(StudyDeepDive.self, forKey: .deepDive)
         explanationModel = try row.decodeIfPresent(String.self, forKey: .model) ?? ""
         reviewStatus = try row.decodeIfPresent(String.self, forKey: .reviewStatus) ?? ""
         tags = try row.decodeIfPresent([String].self, forKey: .tags) ?? []
