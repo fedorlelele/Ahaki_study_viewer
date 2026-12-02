@@ -137,6 +137,7 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   assert.equal($('stem').value, a.stem);
   assert.deepEqual([...$('choices').children].map(button=>button.getAttribute('aria-label')),
     ['選択肢1　甲','選択肢2　乙','選択肢3　丙','選択肢4　丁']);
+  assert.equal($('choices').querySelector('[title], [aria-keyshortcuts]'), null);
   $('read').click();
   assert.match(spoken.at(-1).text,/選択肢1　甲\n選択肢2　乙/);
   key(w,'3',{ctrlKey:true});
@@ -189,6 +190,7 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   $('settings-open').click(); change('theme','dark'); change('size','40');
   assert.equal(d.documentElement.dataset.theme,'dark'); assert.ok($('larger').disabled);
   $('shortcut-list').querySelector('[data-action=search]').click(); key(w,'k',{ctrlKey:true,altKey:true});
+  $('shortcut-list').querySelector('[data-action=choice2]').click(); key(w,'8',{ctrlKey:true});
   $('settings-close').click(); key(w,'k',{ctrlKey:true,altKey:true}); assert.equal(d.activeElement.id,'search');
   assert.equal(JSON.parse(w.localStorage.getItem('asv.windows.preferences.v1')).shortcuts.search,'Ctrl+Alt+K');
   assert.equal(menuState.shortcuts.search,'Ctrl+Alt+K');
@@ -214,4 +216,7 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   $('choices').querySelector('[data-choice="2"]').focus();
   await $('sync-questions').onclick();
   assert.equal(d.activeElement.dataset.choice,'2');
+  assert.equal(d.activeElement.hasAttribute('title'), false);
+  key(w,'8',{ctrlKey:true});
+  assert.equal($('choices').querySelector('.selected').getAttribute('aria-label'),'選択肢2　乙　あなたの回答');
 });

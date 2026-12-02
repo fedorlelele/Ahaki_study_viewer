@@ -8,7 +8,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Accessibility;
 
-public static class NativeMenuProbe {
+public static partial class NativeMenuProbe {
     const uint ByPosition = 0x400, Highlighted = 0x80, FocusEvent = 0x8005;
     [DllImport("user32")] static extern IntPtr GetMenu(IntPtr hwnd);
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
@@ -32,13 +32,19 @@ public static class NativeMenuProbe {
     [DllImport("oleacc")] static extern int AccessibleObjectFromEvent(IntPtr hwnd, int objectId, int childId,
         [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible, [MarshalAs(UnmanagedType.Struct)] out object child);
 
-    static int Find(IntPtr menu, string accessKey) {
+    static int IndexOf(IntPtr menu, string accessKey) {
         for (int i = 0; i < GetMenuItemCount(menu); i++) {
             var name = new StringBuilder(256);
             GetMenuString(menu, (uint)i, name, name.Capacity, ByPosition);
             if (name.ToString().IndexOf("(&" + accessKey + ")", StringComparison.OrdinalIgnoreCase) >= 0) return i;
         }
-        throw new Exception("Missing native menu item with access key " + accessKey);
+        return -1;
+    }
+
+    static int Find(IntPtr menu, string accessKey) {
+        int index = IndexOf(menu, accessKey);
+        if (index < 0) throw new Exception("Missing native menu item with access key " + accessKey);
+        return index;
     }
 
     static IntPtr Group(IntPtr hwnd, string accessKey) {
@@ -51,7 +57,7 @@ public static class NativeMenuProbe {
         var file = Group(hwnd, "F");
         if (Find(file, "S") != 0 || Find(file, "X") != GetMenuItemCount(file) - 1)
             throw new Exception("Expected Settings first and Exit last in File.");
-        Find(file, "U");
+        if (IndexOf(file, "U") >= 0) throw new Exception("The update check must appear only in Help.");
         Find(Group(hwnd, "H"), "U");
         Group(hwnd, "E");
         var client = new Point();
@@ -145,7 +151,6 @@ public static class NativeMenuProbe {
             // Re-enter from the document and reach Exit using the same arrows a learner uses.
             Tap(pid, 0x12); ExpectHighlight(bar, "F");
             Tap(pid, 0x28); ExpectHighlight(file, "S");
-            Tap(pid, 0x28); ExpectHighlight(file, "U");
             Tap(pid, 0x28); ExpectHighlight(file, "X");
             Tap(pid, 0x27); ExpectHighlight(bar, "E"); // Right on Exit
             Tap(pid, 0x25); ExpectHighlight(bar, "F");

@@ -398,6 +398,12 @@ async function checkReadingNavigation(session, page) {
   assert.equal(accessibleCase?.value?.value, clinical.case_text);
   assert.ok(accessibleCase.properties.some(p => p.name === 'readonly' && p.value.value));
   assert.ok(accessibleCase.properties.some(p => p.name === 'multiline' && p.value.value));
+  const choiceButtons = nodes.filter(n => n.role?.value === 'button' && /^選択肢\d+\s/.test(n.name?.value));
+  assert.equal(choiceButtons.length, clinical.choices.length);
+  for (const choice of choiceButtons) {
+    assert.equal(choice.description?.value || '', '', 'choice descriptions should not announce a shortcut');
+    assert.ok(!choice.properties?.some(p => p.name === 'keyshortcuts' && p.value.value));
+  }
   assert.ok(await caseField.evaluate(el => el.scrollHeight <= el.clientHeight + 1),
     'the whole multiline case remains visible without an inner scrollbar');
   assert.equal(await caseField.evaluate(el => el.selectionStart), 0);

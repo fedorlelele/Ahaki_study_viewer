@@ -202,7 +202,6 @@ function renderReader() {
     row.dataset.choice = number;
     row.setAttribute('aria-label', choiceReadingText(number, value, number === choice));
     if (choice) row.setAttribute('aria-disabled', 'true');
-    else row.title = prefs.keysEnabled ? prefs.shortcuts['choice' + number] ?? '' : '';
     const numberEl = node('span', String(number), 'choice-num');
     const label = node('span', value);
     if (number === choice) {
