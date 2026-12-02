@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Forms;
 
 public static partial class NativeMenuProbe {
     [StructLayout(LayoutKind.Sequential)] struct Contrast { public uint Size, Flags; public IntPtr Scheme; }
@@ -9,6 +10,42 @@ public static partial class NativeMenuProbe {
     static extern bool SystemParametersInfo(uint action, uint size, ref Contrast value, uint options);
     [DllImport("user32")] static extern uint GetSysColor(int index);
     [DllImport("user32")] static extern bool SetSysColors(int count, int[] indices, uint[] colors);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point pt);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    // Separate native top-level reference window: an unavailable desktop/capture must
+    // never be diagnosed as unreadable ASV text. Leave the app's keyboard focus intact.
+    sealed class CalibrationWindow : Form {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.Clear(Color.Black);
+            e.Graphics.FillRectangle(Brushes.White, 24, 0, 24, 24);
+        }
+    }
+    static void CheckScreen(IntPtr hwnd) {
+        using (var control = new CalibrationWindow()) {
+            control.FormBorderStyle = FormBorderStyle.None;
+            control.StartPosition = FormStartPosition.Manual;
+            control.ShowInTaskbar = false;
+            control.TopMost = true;
+            control.Bounds = new Rectangle(100,100,48,24);
+            control.Show();
+            control.Refresh();
+            Application.DoEvents();
+            Thread.Sleep(200);
+            using (var image = new Bitmap(48,24)) {
+                var location = control.PointToScreen(System.Drawing.Point.Empty);
+                using (var graphics = Graphics.FromImage(image)) graphics.CopyFromScreen(location,System.Drawing.Point.Empty,image.Size);
+                Console.WriteLine("Screen reference: left #{0:X6}, right #{1:X6}",
+                    image.GetPixel(12,12).ToArgb() & 0xffffff, image.GetPixel(36,12).ToArgb() & 0xffffff);
+                if (Luminance(image.GetPixel(12,12)) > .1 || Luminance(image.GetPixel(36,12)) < .8)
+                    throw new Exception("The desktop cannot capture the independent black/white native reference window.");
+            }
+            control.Close();
+        }
+    }
 
     static Contrast ReadContrast() {
         var value = new Contrast {Size=(uint)Marshal.SizeOf(typeof(Contrast))};
@@ -34,10 +71,14 @@ public static partial class NativeMenuProbe {
         return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
     }
 
-    static void InspectPixels(IntPtr hwnd, int itemIndex, bool selected) {
+    static void InspectPixels(IntPtr hwnd, int itemIndex, bool selected, bool inverted = true) {
         Rect rect;
         if (!GetMenuItemRect(hwnd, GetMenu(hwnd), (uint)itemIndex, out rect))
             throw new Exception("Cannot get the on-screen position of menu " + itemIndex);
+        var middle = new Point {X=(rect.Left + rect.Right)/2,Y=(rect.Top + rect.Bottom)/2};
+        var owner = GetAncestor(WindowFromPoint(middle),2);
+        if (owner != hwnd)
+            throw new Exception(string.Format("Menu[{0}] at {1},{2} is covered by HWND {3}; expected {4}.",itemIndex,middle.X,middle.Y,owner,hwnd));
         // Read only the interior; borders and the Alt focus ring cannot count as text.
         using (var image = new Bitmap(rect.Right - rect.Left - 6, rect.Bottom - rect.Top - 6)) {
             using (var graphics = Graphics.FromImage(image))
@@ -65,7 +106,7 @@ public static partial class NativeMenuProbe {
             }
             Console.WriteLine("Contrast menu[{0}] selected={1}, background=#{2:X6}, text pixels={3}, rows={4}, peak={5:F1}:1",
                 itemIndex, selected, background & 0xffffff, ink, inkRows, highest);
-            if ((!selected && bg > .1) || ink < 15 || inkRows < 4)
+            if ((!selected && inverted && bg > .1) || ink < 15 || inkRows < 4)
                 throw new Exception("Menu label is not legible on its contrast-theme background.");
         }
     }
@@ -75,6 +116,10 @@ public static partial class NativeMenuProbe {
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
             throw new Exception("The OS palette test requires a GitHub-hosted runner.");
+        var previousDpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        Console.WriteLine("ASV hwnd={0}, foreground={1}, DPI={2}",hwnd,GetForegroundWindow(),GetDpiForWindow(hwnd));
+        CheckScreen(hwnd);
+        InspectPixels(hwnd,0,false,false); // The same rectangle must contain readable text before the switch.
         Contrast original = ReadContrast(), dark = original;
         string scheme = Marshal.PtrToStringUni(original.Scheme);
         // WINDOW/WINDOWTEXT, 3DFACE/BTNTEXT, MENU/MENUTEXT, MENUBAR, HIGHLIGHT/HIGHLIGHTTEXT/MENUHILIGHT.
@@ -90,6 +135,7 @@ public static partial class NativeMenuProbe {
             Thread.Sleep(500);
             if (!SetSysColors(indices.Length, indices, palette)) throw new Exception("Cannot apply the inverted OS palette.");
             Thread.Sleep(500);
+            CheckScreen(hwnd);
             Console.WriteLine("High contrast on. Window #{0:X6}, text #{1:X6}, menu #{2:X6}, text #{3:X6}.",
                 GetSysColor(5), GetSysColor(8), GetSysColor(4), GetSysColor(7));
             IntPtr bar = GetMenu(hwnd);
@@ -104,6 +150,7 @@ public static partial class NativeMenuProbe {
             try { SetContrast(original,scheme); }
             finally {
                 if (!SetSysColors(indices.Length, indices, savedColors)) throw new Exception("Cannot restore the OS palette.");
+                SetThreadDpiAwarenessContext(previousDpi);
             }
         }
     }
