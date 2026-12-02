@@ -36,6 +36,7 @@ async function postgresResponse(db, resource, url, options) {
     const vals = Object.values(body).map(bind);
     try { await db.query('insert into ' + table + '(' + cols + ') values (' + vals + ')', args); }
     catch (err) {
+      if (err.code === 'PT403') return json({code:err.code},403);
       if (err.code === 'PT429') return json({code:err.code},429);
       if (err.code === '23505') return json({code:err.code},409);
       throw err;
@@ -86,6 +87,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   const webId = randomUUID(), consentSerial = 'A01-003';
   let indexMissing = false;
   let nextAnswer = '汗の蒸発で熱が奪われます。', budget = false, omitUsage = false, redirectStatus = null;
+  let schoolQuestionCount = 0, beforeSchoolInsert = null;
   let fetchError = null;
   const fetch = async (input, options = {}) => {
     const url = new URL(input);
@@ -96,6 +98,11 @@ test('desktop clients: school and personal chat sharing, public reads and budget
           return user ? json(user) : json({},401);
         }
         const table = url.pathname.slice('/rest/v1/'.length);
+        if (table === 'desktop_ai_usage' && options.method === 'POST' && beforeSchoolInsert) {
+          const precondition = beforeSchoolInsert;
+          beforeSchoolInsert = null;
+          await precondition();
+        }
         if (table === 'user_flags') return json(url.searchParams.get('user_id') === 'eq.' + auth.suspended?.id ? [{disabled:true}] : []);
         if (table === 'question_overrides') return json([]);
         if (indexMissing && table === 'rpc/desktop_ai_web_qa_index') return json({code:'PGRST202'},404);
@@ -119,17 +126,20 @@ test('desktop clients: school and personal chat sharing, public reads and budget
         if (redirectStatus) return new Response(null,{status:redirectStatus,headers:{Location:'https://untrusted.invalid/redirect'}});
         assert.equal(body.store,false);
         if (budget) return json({error:{code:'project_spend_limit_exceeded'}},429);
-        return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text:nextAnswer}]}],usage:omitUsage ? undefined : {input_tokens:90,input_tokens_details:{cached_tokens:4,cache_write_tokens:8},output_tokens:12}});
+        const text = body.text?.format && JSON.parse(body.input).prompt === '汗はなぜ体温を下げますか？'
+          ? JSON.stringify({eligible:true,question:'学校の学習用の疑問その'+(++schoolQuestionCount),answer:'汗の蒸発で熱が奪われるためです。'})
+          : nextAnswer;
+        return json({model:body.model,service_tier:body.service_tier,status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}],usage:omitUsage ? undefined : {input_tokens:90,input_tokens_details:{cached_tokens:4,cache_write_tokens:8},output_tokens:12}});
       }
       throw new Error('Unexpected fixture request: ' + url.origin + url.pathname);
     } catch (err) { fetchError = err; throw err; }
   };
   const ctx = vm.createContext({Request,Response,Headers,URL,URLSearchParams,Date,Intl,atob,btoa,crypto:webcrypto,AbortSignal,TextEncoder,TextDecoder,fetch});
   vm.runInContext(source, ctx);
-  async function invoke(path, body, user='alice', expected=200) {
+  async function invoke(path, body, user='alice', expected=200, personalKey=null) {
     const request = new Request('https://worker.invalid' + path, {
       method:body === undefined ? 'GET' : 'POST',
-      headers:{...(user ? {Authorization:'Bearer '+user} : {}), 'Content-Type':'application/json'},
+      headers:{...(user ? {Authorization:'Bearer '+user} : {}), ...(personalKey ? {'X-ASV-Personal-Key':personalKey} : {}), 'Content-Type':'application/json'},
       ...(body === undefined ? {} : {body:JSON.stringify(body)})
     });
     const response = await ctx.worker.fetch(request, config);
@@ -140,12 +150,12 @@ test('desktop clients: school and personal chat sharing, public reads and budget
   }
   const publicItems = async (user=null) => (await invoke('/desktop-ai/qa?serial='+serial+'&collection=community',undefined,user)).items;
   const beginnerItems = async (query='') => (await invoke('/desktop-ai/qa?serial='+serial+query,undefined,null)).items;
-  const chatInput = () => ({serial, context:problem.stem, messages:[{role:'user', content:'汗はなぜ体温を下げますか？'}],turn_id:randomUUID()});
+  const chatInput = () => ({school_auto_consent:true, serial, context:problem.stem, messages:[{role:'user', content:'汗はなぜ体温を下げますか？'}],turn_id:randomUUID()});
   const proposal = (asked, answer) => ({serial,context:asked.context,prompt:asked.messages.at(-1).content,
     turn_id:asked.turn_id,answer:answer.answer,receipt:answer.receipt,source:'school'});
   try {
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users (id uuid primary key, email text)');
-    for (const file of ['desktop_ai.sql','desktop_ai_usage_report.sql','desktop_ai_budget.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
+    for (const file of ['desktop_personal_auth.sql','desktop_ai.sql','desktop_ai_usage_report.sql','desktop_ai_budget.sql']) await db.exec(readFileSync(join(workerPath,'sql',file),'utf8'));
     await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4), ($5,$6)', [alice.id,alice.email,outside.id,outside.email,administrator.id,administrator.email]);
     await db.exec('create table question_qa(id uuid primary key default gen_random_uuid(), serial text, question text, answer text, model text, view_count int, like_count int, created_at timestamptz default now(), status text, created_by uuid)');
     await db.query(`insert into question_qa(id,serial,question,answer,status,created_by) values
@@ -189,20 +199,21 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       assert.equal((await invoke('/desktop-ai/session',undefined,'school')).eligible,true);
     }
     assert.equal(providerCalls.length,0);
-    // Older clients could select another listed model. The school chooses both values on the server.
-    const unconfirmed = await invoke('/desktop-ai/chat',{...chatInput(),model:'gpt-5.4',effort:'high'});
-    assert.equal(unconfirmed.model,'gpt-6.2-sol');
-    assert.equal(providerCalls.at(-1).model,'gpt-6.2-sol');
-    assert.equal(providerCalls.at(-1).service_tier,'default');
-    assert.equal(providerCalls.at(-1).prompt_cache_options.ttl,'30m');
-    assert.equal(providerCalls.at(-1).max_output_tokens,8192);
-    assert.equal(providerCalls.at(-1).reasoning.effort,'medium');
-    assert.equal(unconfirmed.receipt,null);
+    // Legacy automatic sharing did not authorize use on the new mandatory terms.
+    await db.query("select desktop_ai_set_provider_mode($1,'school','auto',true)",[alice.id]);
+    assert.equal((await invoke('/desktop-ai/session')).school_auto_consent,false);
+    assert.equal((await invoke('/desktop-ai/chat',chatInput(),'alice',403)).code,'school_auto_consent_required');
+    await invoke('/desktop-ai/settings',{mode:'auto'},'alice',403);
+    assert.equal(providerCalls.length,0);
+    const terms = (accepted,web=false) => ({source:'school',mode:accepted?'auto':'off',school_auto_consent:accepted,web_share:web});
 
     await invoke('/desktop-ai/provider',{provider:'personal'});
-    assert.equal((await invoke('/desktop-ai/session')).mode,null);
+    assert.equal((await invoke('/desktop-ai/session')).mode,'auto');
     assert.equal((await invoke('/desktop-ai/session')).personal_mode,null);
-    await invoke('/desktop-ai/settings',{mode:'auto'});
+    await invoke('/desktop-ai/settings',terms(true));
+    const legacy = chatInput(); delete legacy.school_auto_consent;
+    await invoke('/desktop-ai/chat',legacy,'alice',403);
+    assert.equal(providerCalls.length,0);
     assert.equal((await invoke('/desktop-ai/session')).preferred_provider,'personal');
     auth.secondStudent = {...alice,id:randomUUID(),email:'second@st.spec.ed.jp'};
     await db.query('insert into auth.users values ($1)', [auth.secondStudent.id]);
@@ -210,10 +221,15 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(second.preferred_provider,'school');
     assert.equal(second.mode,null);
     assert.equal(second.personal_mode,null);
-    await invoke('/desktop-ai/settings',{source:'school',mode:'off'},'secondStudent');
+    await invoke('/desktop-ai/settings',terms(false),'secondStudent');
     assert.equal((await invoke('/desktop-ai/session')).mode,'auto');
     const asked = chatInput(), answer = await invoke('/desktop-ai/chat',asked);
     assert.ok(answer.receipt);
+    assert.equal(answer.candidate.status,'published');
+    assert.equal(providerCalls[0].model,'gpt-6.2-sol');
+    assert.equal(providerCalls[0].service_tier,'default');
+    assert.equal(providerCalls[0].max_output_tokens,8192);
+    assert.equal(providerCalls[0].reasoning.effort,'medium');
     await invoke('/desktop-ai/candidate',{...proposal(asked,answer),answer:'異なる回答'},'alice',403);
     nextAnswer = JSON.stringify({eligible:true,question:'汗が体温を下げるのはなぜ？',answer:'汗の蒸発で熱が奪われるためです。'});
     const automatic = await invoke('/desktop-ai/candidate',proposal(asked,answer));
@@ -230,7 +246,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal((await publicItems('administrator')).find(x=>x.id===automatic.item.id).can_withdraw,true);
     assert.deepEqual((await beginnerItems()).map(x=>x.question),['従来の疑問']);
     const references = JSON.parse(providerCalls.at(-1).input).existing_questions;
-    assert.deepEqual(references,['Web掲載済みの疑問？']);
+    assert.deepEqual(references,['従来の疑問','Web掲載済みの疑問？']);
 
     const privateTurn = {serial, context:asked.context, turn_id:randomUUID(), source:'personal',prompt:'追加の疑問',answer:'個人の回答'};
     const before = providerCalls.length;
@@ -247,7 +263,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
 
     await invoke('/desktop-ai/decision',{id:draft.item.id,action:'withdraw'});
     assert.ok(!(await publicItems()).some(x => x.id === draft.item.id));
-    await invoke('/desktop-ai/settings',{mode:'off'});
+    await invoke('/desktop-ai/settings',terms(false));
     const beforeOff = providerCalls.length;
     assert.equal((await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true})).status,'none');
     assert.equal(providerCalls.length,beforeOff);
@@ -256,7 +272,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       ...privateTurn,turn_id:randomUUID(),personal_revision:revision
     });
     const review = await personalSetting('review');
-    assert.equal(review.mode,'off');
+    assert.equal(review.mode,'off'); assert.equal(review.school_auto_consent,false);
     assert.equal(review.personal_mode,'review');
     assert.ok(review.personal_revision);
     await invoke('/desktop-ai/provider',{provider:'school'});
@@ -281,6 +297,8 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal((await personalCandidate(automaticPersonal.personal_revision)).status,'none');
     const afterOff = await invoke('/desktop-ai/session');
     assert.equal(afterOff.mode,'off'); assert.equal(afterOff.personal_mode,'off');
+    await invoke('/desktop-ai/chat',chatInput(),'alice',403);
+    await invoke('/desktop-ai/settings',terms(true));
     budget = true;
     const stopped = await invoke('/desktop-ai/chat',chatInput(),'alice',429);
     assert.equal(stopped.code,'budget_exhausted');
@@ -291,10 +309,10 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     await invoke('/admin/desktop_ai_usage',undefined,'teacher',403);
     await invoke('/admin/desktop_ai_usage?from=2026-02-31',undefined,'administrator',400);
     const report = await invoke('/admin/desktop_ai_usage',undefined,'administrator');
-    assert.equal(report.users,1); assert.equal(report.questions,2); assert.equal(report.models[0].extractions,4);
+    assert.equal(report.users,1); assert.equal(report.questions,1); assert.equal(report.models[0].extractions,4);
     assert.equal(report.per_user.length,1);
     assert.equal(report.per_user[0].email,alice.email);
-    assert.equal(report.per_user[0].questions,2); assert.equal(report.per_user[0].extractions,4);
+    assert.equal(report.per_user[0].questions,1); assert.equal(report.per_user[0].extractions,4);
     assert.ok(!('answer' in report.per_user[0]) && !('prompt' in report.per_user[0]));
 
     assert.ok(Number(report.estimated_usd) > 0);
@@ -315,27 +333,22 @@ test('desktop clients: school and personal chat sharing, public reads and budget
       return {body, reply:await invoke('/desktop-ai/chat',body,student)};
     };
     let sequence = 0;
-    const candidate = async (asked,fields) => {
-      nextAnswer = JSON.stringify({eligible:true,question:'Web同意のテストその'+(++sequence),answer:'回答'});
-      return invoke('/desktop-ai/candidate',{...proposal(asked.body,asked.reply),serial:consentSerial,...fields},student);
-    };
     const preferences = body => invoke('/desktop-ai/settings',body,student);
-    const legacySchool = await preferences({mode:'auto'});
-    assert.equal(legacySchool.school_web,null);
+    const previous = await preferences(terms(true,false));
     const beforeConsent = await ask();
-    const optedIn = await preferences({source:'school',mode:'auto',web_share:true});
-    assert.notEqual(optedIn.school_revision,legacySchool.school_revision);
+    assert.equal(beforeConsent.reply.candidate.item.web_share,false);
+    const optedIn = await preferences(terms(true,true));
+    assert.notEqual(optedIn.school_revision,previous.school_revision);
     assert.equal(optedIn.school_web,true); assert.equal(optedIn.personal_web,null);
     await invoke('/desktop-ai/settings',{mode:'auto',web_share:'true'},student,400);
     const scope = {web_share_revision:optedIn.school_revision};
-    assert.equal((await candidate(beforeConsent,scope)).status,'none');
-    const fromLegacyChat = await candidate(await ask(),scope);
-    assert.equal(fromLegacyChat.status,'published'); assert.equal(fromLegacyChat.item.web_share,false);
-    const legacyCandidate = await candidate(await ask(scope.web_share_revision),{});
-    assert.equal(legacyCandidate.item.web_share_revision,null);
+    const oldRetry = await invoke('/desktop-ai/candidate',{...proposal(beforeConsent.body,beforeConsent.reply),serial:consentSerial,...scope},student);
+    assert.equal(oldRetry.status,'none');
+    const withoutWebAtSend = await ask();
+    assert.equal(withoutWebAtSend.reply.candidate.item.web_share,false);
     assert.deepEqual(await webFeed(),[]);
     const current = await ask(scope.web_share_revision);
-    const schoolWeb = await candidate(current,scope);
+    const schoolWeb = current.reply.candidate;
     assert.equal(schoolWeb.status,'published'); assert.equal(schoolWeb.item.web_share,true);
     assert.equal(schoolWeb.item.web_share_revision,scope.web_share_revision);
     const [post] = await webFeed('administrator');
@@ -348,12 +361,13 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     const preMigrationIndex = await index();
     assert.ok(preMigrationIndex.serials.includes(serial)); assert.ok(!preMigrationIndex.serials.includes(consentSerial));
     indexMissing = false;
-    await preferences({mode:'auto',web_share:false});
+    await preferences(terms(true,false));
     await invoke('/desktop-ai/decision',{id:schoolWeb.item.id,action:'withdraw'},student);
     assert.deepEqual(await webFeed(),[]); assert.ok(!(await index()).serials.includes(consentSerial));
 
     const optPersonal = () => preferences({source:'personal',personal_mode:'review',web_share:true});
     const personalConsent = await optPersonal();
+    assert.equal(personalConsent.school_auto_consent,true);
     assert.equal(personalConsent.school_web,false); assert.equal(personalConsent.personal_web,true);
     const personalFields = {web_share_revision:personalConsent.personal_revision};
     const propose = async (revision,fields) => {
@@ -382,7 +396,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal((await approve(eligibleDraft.item,personalNew)).item.web_share,true);
     assert.deepEqual((await webFeed()).map(row=>row.id),['desktop-'+eligibleDraft.item.id]);
     assert.equal((await preferences({source:'personal',personal_mode:'auto'})).personal_web,null);
-    assert.equal((await preferences({mode:'off',web_share:true})).school_web,false);
+    await invoke('/desktop-ai/settings',{...terms(false),web_share:true},student,403);
     // Existing Web content and all the previously desktop-only items remain outside this dedicated feed.
     const mainWebFeed = await invoke('/desktop-ai/qa?collection=web-community&serial='+serial,undefined,null);
     assert.deepEqual(mainWebFeed,{collection:'web-community',items:[]});
@@ -392,7 +406,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     assert.equal(duplicate.status,'none');
     const communityRefs = JSON.parse(providerCalls.at(-1).input).existing_questions;
     assert.ok(communityRefs.includes('Web掲載済みの疑問？') && communityRefs.includes(publicItem.question));
-    assert.ok(!communityRefs.includes('従来の疑問'));
+    assert.ok(communityRefs.includes('従来の疑問'));
     for (const status of [301,307]) {
       redirectStatus = status;
       const beforeRedirect = providerCalls.length;
@@ -403,7 +417,7 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     redirectStatus = null; omitUsage = true;
     const noUsage = chatInput();
     await invoke('/desktop-ai/chat',noUsage);
-    const unknown = await db.query('select amount_usd::float8 as n,closed_at from desktop_ai_budget_ledger join desktop_ai_usage using(id) where turn_id=$1',[noUsage.turn_id]);
+    const unknown = await db.query('select amount_usd::float8 as n,closed_at from desktop_ai_budget_ledger join desktop_ai_usage using(id) where turn_id=$1 and kind=\'chat\'',[noUsage.turn_id]);
     assert.equal(unknown.rows[0].n,4.73288);
     assert.ok(unknown.rows[0].closed_at);
     await invoke('/desktop-ai/chat',noUsage,'alice',409);
@@ -413,12 +427,67 @@ test('desktop clients: school and personal chat sharing, public reads and budget
     await personalSetting('review');
     await invoke('/desktop-ai/candidate',{...privateTurn,turn_id:randomUUID(),personal_opt_in:true},'alice',429);
     assert.equal(providerCalls.length,currentCalls); // Both refusals occurred before OpenAI.
-    assert.equal((await publicItems()).length,3);
+    assert.equal((await publicItems()).length,4);
+    // Revoke after the Worker's first terms read. PostgreSQL must reject before any charge or upstream call.
+    await db.query("delete from desktop_ai_budget_ledger where amount_usd=59.5");
+    beforeSchoolInsert = () => db.query("select desktop_ai_school_terms($1,false,false)",[alice.id]);
+    assert.equal((await invoke('/desktop-ai/chat',chatInput(),'alice',403)).code,'school_auto_consent_required');
+    assert.equal(providerCalls.length,currentCalls);
+
+    // A non-school ChatGPT publisher owns only its rows. No ASV login or school-funded call.
+    const {randomBytes,createHash} = require('node:crypto');
+    const externalKey = randomBytes(32).toString('base64url'), otherKey = randomBytes(32).toString('base64url');
+    for (const key of [externalKey,otherKey]) {
+      const hash = value => createHash('sha256').update(value).digest('hex');
+      await db.query("select desktop_ai_activate_personal($1,$2)",[hash(key),hash('ASV publishing credential v1:'+key)]);
+    }
+    const ext = (path, body, expected=200, key=externalKey) => invoke('/desktop-ai/personal/'+path,body,null,expected,key);
+    const pref = (mode,web) => ext('settings',{personal_mode:mode,web_share:web});
+    const send = (revision,fields={}) => ext('candidate',{turn_id:randomUUID(),serial:consentSerial,question:'個人版での疑問？',answer:'共有する短い回答です。',
+      personal_revision:revision,...fields});
+    await ext('session',undefined,401,'invalid');
+    assert.deepEqual(await ext('session'),{personal_mode:null,personal_revision:null,personal_web:null});
+    const ep = await pref('review',false);
+    const ed = await send(ep.personal_revision);
+    assert.equal(ed.status,'pending');
+    const changed = await pref('auto',true);
+    assert.equal((await send(ep.personal_revision)).status,'none');
+    await ext('decision',{id:ed.item.id,action:'approve'},404,otherKey);
+    assert.equal((await ext('decision',{id:ed.item.id,action:'approve',web_share_revision:changed.personal_revision})).item.web_share,false);
+    await ext('decision',{id:ed.item.id,action:'withdraw'});
+    assert.equal((await send(changed.personal_revision,{question:'患者氏名は山田です。'})).status,'none');
+    const externalTurn = randomUUID();
+    const publishingProof = {turn_id:externalTurn,web_share_revision:changed.personal_revision};
+    const sharedExternal = await send(changed.personal_revision,publishingProof);
+    assert.equal(sharedExternal.item.web_share,true); assert.equal(sharedExternal.status,'published');
+    assert.deepEqual(await send(changed.personal_revision,publishingProof),sharedExternal);
+    assert.equal((await send(changed.personal_revision)).status,'none'); // Different turn, same published text.
+    const feed = '/desktop-ai/qa?serial='+consentSerial+'&collection=all';
+    for (const [key,owns] of [[externalKey,true],[otherKey,false],[null,false]]) {
+      const list = await invoke(feed,undefined,null,200,key);
+      assert.ok(list.items.some(r=>r.source==='existing'));
+      const ownItem = list.items.find(r=>r.id===sharedExternal.item.id);
+      assert.equal(ownItem.mine,owns); assert.equal(ownItem.can_withdraw,owns);
+      assert.deepEqual(Object.keys(ownItem).sort(),['answer','can_withdraw','id','mine','question','source']);
+    }
+    assert.ok((await webFeed()).some(r=>r.id==='desktop-'+sharedExternal.item.id));
+    await invoke('/desktop-ai/decision',{id:sharedExternal.item.id,action:'withdraw'},'administrator');
+    assert.ok(!(await webFeed()).some(r=>r.id==='desktop-'+sharedExternal.item.id));
+    assert.equal((await send(changed.personal_revision,publishingProof)).status,'none');
+    await pref('off',false);
+    assert.equal((await send(changed.personal_revision)).status,'none');
+    // Multiple public submissions from one personal actor are throttled in the same transaction.
+    const limiting = await pref('review',false);
+    await db.query(`insert into desktop_ai_qa(personal_actor_id,turn_id,serial,source,status)
+      select a.id,gen_random_uuid(),$1,'personal','none' from desktop_ai_personal_actors a cross join generate_series(1,20) n`,[serial]);
+    const over = await ext('candidate',{turn_id:randomUUID(),serial,question:'別の疑問？',answer:'新たな回答',personal_revision:limiting.personal_revision},429);
+    assert.equal(over.code,'rate_limited');
+    assert.equal(providerCalls.length,currentCalls);
     // Read a second PostgREST page without exposing more rows in the old, unqualified client view.
     await db.query("insert into question_qa(serial,question,answer,status) select $1,'Webの追加'||n,'追加回答','ok' from generate_series(1,100) n",[serial]);
     const paged = await publicItems();
-    assert.equal(paged.length,103);
-    assert.equal(new Set(paged.map(x=>x.id)).size,103);
+    assert.equal(paged.length,104);
+    assert.equal(new Set(paged.map(x=>x.id)).size,104);
     assert.equal((await beginnerItems()).length,1);
   } finally { await db.close(); }
 });

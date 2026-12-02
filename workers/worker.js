@@ -6,7 +6,7 @@ const QUESTION_QA_LEGACY_MODEL = "gemini-3-flash-preview";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization,Content-Type,Idempotency-Key"
+  "Access-Control-Allow-Headers": "Authorization,Content-Type,Idempotency-Key,X-ASV-Personal-Key"
 };
 const ANALYTICS_TIME_ZONE = "Asia/Tokyo";
 const ANALYTICS_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat("en-US", {
@@ -22,7 +22,7 @@ const ANALYTICS_HOUR_FORMATTER = new Intl.DateTimeFormat("en-US", {
 });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       const url = new URL(request.url);
       const path = url.pathname;
@@ -31,7 +31,10 @@ export default {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
       if (path.startsWith("/desktop-ai/")) {
-        const result = await handleDesktopAI(request, env, url);
+        const operation = handleDesktopAI(request, env, url);
+        // Keep processing an accepted question if the app closes before candidate creation finishes.
+        if (path === "/desktop-ai/chat" && request.method === "POST") ctx?.waitUntil(operation.catch(() => {}));
+        const result = await operation;
         return new Response(JSON.stringify(result), {
           headers: { ...JSON_HEADERS, ...CORS_HEADERS, "Cache-Control": "private, no-store" }
         });
@@ -5488,6 +5491,8 @@ async function desktopRest(env, path, options = {}) {
   const response = await fetch(env.SUPABASE_URL + "/rest/v1/" + path, {
     ...options, headers: getSupabaseServiceHeaders(env, options.headers)
   });
+  if (response.status === 403 && path === "desktop_ai_usage" && (await response.json().catch(() => null))?.code === "PT403")
+    throw desktopSchoolConsentError();
   if (response.status === 429 && path === "desktop_ai_usage" && (await response.json().catch(() => null))?.code === "PT429")
     throw desktopError(429, "budget_exhausted", "今月の学校AIの利用上限に達しました。");
   if (response.status === 409) throw desktopError(409, "turn_conflict", "この送信はすでに処理されています。");
@@ -5507,7 +5512,7 @@ function desktopEligible(user) {
 }
 
 async function desktopSettings(env, userId) {
-  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision,school_web,personal_mode,personal_revision,personal_web,preferred_provider&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
+  const [row] = await desktopRows(env, "desktop_ai_settings?select=mode,revision,school_web,school_auto_consent,personal_mode,personal_revision,personal_web,preferred_provider&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
   return row || {mode:null, revision:null, school_web:null, personal_mode:null, personal_revision:null, personal_web:null, preferred_provider:"school"};
 }
 
@@ -5519,15 +5524,23 @@ function desktopCandidateConsent(settings, source, personalPerSettings) {
 
 async function handleDesktopAI(request, env, url) {
   const path = url.pathname;
+  if (path === "/desktop-ai/personal/activate") return desktopPersonalActivate(request, env);
+  if (path.startsWith("/desktop-ai/personal/")) return desktopPersonalSharing(request, env, path);
   if (path === "/desktop-ai/qa" && request.method === "GET") {
     const serial = desktopSerial(url.searchParams.get("serial"));
     const collection = url.searchParams.get("collection") ?? "beginner";
     if (collection === "beginner") return {items:await desktopBeginnerItems(env, serial)};
     if (collection === "web-community") return {collection, items:await desktopWebItems(env, serial)};
-    if (collection !== "community") throw workerError(400, "Q&Aの種類を確認してください。");
+    if (!["community","all"].includes(collection)) throw workerError(400, "Q&Aの種類を確認してください。");
     // Expired school credentials should never prevent public reading.
     const user = request.headers.has("Authorization") ? await authenticate(request, env).catch(() => null) : null;
-    return {items:await desktopCommunityItems(env, serial, user?.id, getRole(user) === "admin")};
+    const personal = request.headers.has("X-ASV-Personal-Key") ? await desktopPersonalActor(request, env).catch(() => null) : null;
+    const shared = desktopCommunityItems(env, serial, user?.id, getRole(user) === "admin", personal);
+    if (collection === "all") {
+      const [prepared, community] = await Promise.all([desktopBeginnerItems(env, serial),shared]);
+      return {collection, items:[...prepared,...community]};
+    }
+    return {items:await shared};
   }
   const user = await authenticate(request, env);
   if (!user) throw desktopError(401, "unauthorized", "ASVの学校アカウントでログインしてください。");
@@ -5537,10 +5550,15 @@ async function handleDesktopAI(request, env, url) {
     // Authors can take their published item down even after school access has ended.
     if (body.action !== "withdraw" && !desktopEligible(user))
       throw desktopError(403, "ineligible", "本校の生徒だけが登録できます。");
-    const result = await callWorkerRpc(env, "desktop_ai_decide", {
+    let result = await callWorkerRpc(env, "desktop_ai_decide", {
       p_user: user.id, p_id: desktopUUID(body.id), p_action: body.action, p_admin: getRole(user) === "admin",
       p_web_share_revision:body.web_share_revision == null ? null : desktopUUID(body.web_share_revision)
     });
+    if (result?.status === "missing" && body.action === "withdraw" && getRole(user) === "admin") {
+      result = await callWorkerRpc(env, "desktop_ai_personal_decide", {
+        p_actor:null, p_id:desktopUUID(body.id), p_action:"withdraw", p_web_revision:null, p_admin:true
+      });
+    }
     if (result?.status === "missing") throw workerError(404, "対象のQ&Aが見つかりません。");
     return result;
   }
@@ -5549,7 +5567,7 @@ async function handleDesktopAI(request, env, url) {
     const fixed = eligible ? desktopSchoolModel(env) : null;
     const settings = eligible ? await desktopSettings(env, user.id) : null;
     return {
-      user_id: user.id, email: user.email, eligible, mode: settings?.mode ?? null,
+      user_id: user.id, email: user.email, eligible, mode: settings?.mode ?? null, school_auto_consent: settings?.school_auto_consent === true,
       school_web: settings?.school_web ?? null, personal_web: settings?.personal_web ?? null, school_revision: settings?.revision ?? null,
       personal_mode: settings?.personal_mode ?? null, personal_revision: settings?.personal_revision ?? null,
       preferred_provider: eligible ? settings.preferred_provider : "personal",
@@ -5576,12 +5594,53 @@ async function handleDesktopAI(request, env, url) {
       throw workerError(400, "登録方法を選んでください。");
     if (body.web_share !== undefined && typeof body.web_share !== "boolean")
       throw workerError(400, "Web版への掲載設定を確認してください。");
+    if (!personal) {
+      const accept = body.school_auto_consent;
+      if (typeof accept !== "boolean" || typeof body.web_share !== "boolean" || mode !== (accept ? "auto" : "off") || (!accept && body.web_share))
+        throw desktopSchoolConsentError();
+      return callWorkerRpc(env, "desktop_ai_school_terms", {p_user:user.id, p_accept:accept, p_web_share:body.web_share});
+    }
     return callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode,
       p_web_share:body.web_share === undefined ? null : (body.web_share && mode !== "off")});
   }
   if (path === "/desktop-ai/chat") return desktopChat(env, user, body);
   if (path === "/desktop-ai/candidate") return desktopCandidate(env, user, body);
   throw workerError(404, "Not found");
+}
+
+async function desktopPersonalSharing(request, env, path) {
+  const actor = await desktopPersonalActor(request, env);
+  if (path === "/desktop-ai/personal/session" && request.method === "GET") {
+    const [settings] = await desktopRows(env, "desktop_ai_personal_settings?select=personal_mode,personal_web,personal_revision&actor_id=eq." + actor + "&limit=1");
+    return settings || {personal_mode:null,personal_web:null,personal_revision:null};
+  }
+  if (request.method !== "POST") throw workerError(405, "操作が正しくありません。");
+  const body = await desktopBody(request);
+  if (path === "/desktop-ai/personal/settings") {
+    if (!["auto","review","off"].includes(body.personal_mode) || typeof body.web_share !== "boolean" || (body.personal_mode === "off" && body.web_share))
+      throw workerError(400, "個人のChatGPTの登録方法とWeb掲載先を確認してください。");
+    return callWorkerRpc(env, "desktop_ai_set_personal_sharing", {p_actor:actor,p_mode:body.personal_mode,p_web:body.web_share});
+  }
+  const webRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
+  if (path === "/desktop-ai/personal/decision") {
+    if (!["approve","dismiss","withdraw"].includes(body.action)) throw workerError(400, "操作が正しくありません。");
+    const result = await callWorkerRpc(env, "desktop_ai_personal_decide", {p_actor:actor,p_id:desktopUUID(body.id),p_action:body.action,
+      p_web_revision:webRevision,p_admin:false});
+    if (result?.status === "missing") throw workerError(404, "対象のQ&Aが見つかりません。");
+    return result;
+  }
+  if (path !== "/desktop-ai/personal/candidate") throw workerError(404, "Not found");
+  const serial = desktopSerial(body.serial), turn = desktopUUID(body.turn_id), revision = desktopUUID(body.personal_revision);
+  const question = desktopText(body.question,120), answer = desktopText(body.answer,360);
+  if (/[<>]/.test(question + answer) || desktopIdentifyingText(question + "\n" + answer)) return {status:"none"};
+  const [official, prepared] = await Promise.all([desktopCanonicalQuestion(env, serial),desktopBeginnerItems(env, serial)]);
+  if (!official?.stem || !official.explanation || prepared.some(item => desktopQuestionKey(item.question) === desktopQuestionKey(question)))
+    return {status:"none"};
+  const result = await callWorkerRpc(env, "desktop_ai_personal_submit", {p_actor:actor,p_turn:turn,p_serial:serial,
+    p_revision:revision,p_web_revision:webRevision,p_question:question,p_answer:answer});
+  if (result?.status === "rate_limited") throw desktopError(429, "rate_limited", "しばらく待ってからQ&Aを登録してください。");
+  if (result?.status === "conflict") throw desktopError(409, "turn_conflict", "この送信はすでに処理されています。");
+  return result;
 }
 
 async function desktopBody(request) {
@@ -5631,7 +5690,7 @@ async function desktopWebItems(env, serial) {
   }
 }
 
-async function desktopCommunityItems(env, serial, actor, admin = false) {
+async function desktopCommunityItems(env, serial, actor, admin = false, personalActor = null) {
   const limit = 100;
   const items = [];
   for (let offset = 0;; offset += limit) {
@@ -5643,12 +5702,12 @@ async function desktopCommunityItems(env, serial, actor, admin = false) {
     }
     if (rows.length < limit) break;
   }
-  const select = actor ? "id,question,answer,owner_id" : "id,question,answer";
+  const select = "id,question,answer" + (actor ? ",owner_id" : "") + (personalActor ? ",personal_actor_id" : "");
   const path = "desktop_ai_qa?select=" + select + "&serial=eq." + serial + "&status=eq.published&order=published_at.asc,id.asc&limit=" + limit;
   for (let offset = 0;; offset += limit) {
     const rows = await desktopRows(env, path + "&offset=" + offset);
     for (const row of rows) {
-      const mine = Boolean(actor && row.owner_id === actor);
+      const mine = Boolean((actor && row.owner_id === actor) || (personalActor && row.personal_actor_id === personalActor));
       items.push({id:row.id, question:row.question, answer:row.answer, source:"shared", mine, can_withdraw:mine || admin});
     }
     if (rows.length < limit) return items;
@@ -5661,13 +5720,13 @@ async function desktopReceiptHash(userId, turn, serial, context, prompt, answer)
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function desktopGenerate(env, {user, turn, kind, payload, usageFields}) {
+async function desktopGenerate(env, {user, turn, kind, payload, usageFields, consentRevision}) {
   if (!env.DESKTOP_OPENAI_KEY) throw desktopError(503, "not_configured", "学校のAIの接続設定が完了していません。");
   // School-funded requests and their cost records use the same administrator policy.
   const {model, effort} = desktopSchoolModel(env);
   const id = crypto.randomUUID();
   await desktopRest(env, "desktop_ai_usage", {
-    method: "POST", body: JSON.stringify({id, user_id:user.id, turn_id:turn, kind, model:model.id, status:"started", billing_state:"reserved"})
+    method: "POST", body: JSON.stringify({id, user_id:user.id, turn_id:turn, kind, model:model.id, status:"started", billing_state:"reserved",settings_revision:consentRevision})
   });
   const finish = fields => desktopRest(env, "desktop_ai_usage?id=eq." + id, {method:"PATCH",body:JSON.stringify(fields)});
   let data;
@@ -5722,7 +5781,12 @@ async function desktopGenerate(env, {user, turn, kind, payload, usageFields}) {
   return {answer, id, model:model.id};
 }
 
+function desktopSchoolConsentError() {
+  return desktopError(403, "school_auto_consent_required", "最新版の設定で、学校のAIを使うには学習用Q&Aの自動登録に同意してください。");
+}
+
 async function desktopChat(env, user, body) {
+  if (body.school_auto_consent !== true) throw desktopSchoolConsentError();
   const serial = desktopSerial(body.serial);
   const turn = desktopUUID(body.turn_id);
   const context = desktopText(body.context, 60000);
@@ -5738,18 +5802,28 @@ async function desktopChat(env, user, body) {
     remaining -= content.length;
     messages.unshift({role:message.role, content});
   }
-  const {mode, revision, school_web} = await desktopSettings(env, user.id);
+  const {mode, revision, school_web, school_auto_consent} = await desktopSettings(env, user.id);
+  if (!school_auto_consent || mode !== "auto" || !revision) throw desktopSchoolConsentError();
   const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
-  const shareable = mode === "auto" || mode === "review";
+  const webRevision = school_web === true && requestedWebRevision === revision ? revision : null;
   const result = await desktopGenerate(env, {
-    user, turn, kind:"chat",
+    user, turn, kind:"chat", consentRevision:revision,
     payload: { instructions:DESKTOP_CHAT_INSTRUCTIONS, input:[{role:"user",content:"学習中の問題\n" + context}, ...messages] },
-    usageFields: shareable ? async answer => ({
+    usageFields: async answer => ({
       receipt_hash:await desktopReceiptHash(user.id, turn, serial, context, messages.at(-1).content, answer), settings_revision:revision,
-      web_share_revision:school_web === true && requestedWebRevision === revision ? revision : null
-    }) : null
+      web_share_revision:webRevision
+    })
   });
-  return {answer: result.answer, model: result.model, receipt: shareable ? result.id : null};
+  // Start from the trusted school response, independent of a subsequent request from a client.
+  let candidate;
+  try {
+    candidate = await desktopCandidate(env, user, {source:"school",serial,turn_id:turn,context,
+      prompt:messages.at(-1).content,answer:result.answer,receipt:result.id,web_share_revision:webRevision});
+  } catch {
+    // The receipt allows a failed extraction to be retried without charging for the answer again.
+    candidate = {status:"error"};
+  }
+  return {answer:result.answer, model:result.model, receipt:result.id, candidate};
 }
 
 async function desktopCanonicalQuestion(env, serial) {
@@ -5792,6 +5866,10 @@ async function desktopCanonicalQuestion(env, serial) {
     explanation:override.explanation ?? base.explanation_latest};
 }
 
+function desktopQuestionKey(value) {
+  return value.normalize("NFKC").toLowerCase().replace(/[\s?？。.!！]+/gu, "");
+}
+
 function desktopIdentifyingText(text) {
   const normalized = text.normalize("NFKC");
   return /[\w.+-]+@[\w.-]+\.[a-z]{2,}|https?:\/\/|(?:\b0\d{1,4}[-(]\d{1,4}[-)]\d{3,4}\b)|(?:私の名前|生徒氏名|患者氏名|学籍番号|電話番号|メールアドレス|実習先の患者)/iu.test(normalized);
@@ -5814,6 +5892,7 @@ async function desktopCandidate(env, user, body) {
   if (source === "personal" && !personalPerSettings && body.personal_opt_in !== true)
     throw desktopError(403, "approval_required", "個人の会話から候補を作るにはご本人の確認が必要です。");
   const settings = await desktopSettings(env, user.id);
+  if (source === "school" && settings.school_auto_consent !== true) return {status:"none"};
   const {mode, revision} = desktopCandidateConsent(settings, source, personalPerSettings);
   if (!mode || mode === "off" || !revision) return {status:"none"};
   if (personalPerSettings && (typeof body.personal_revision !== "string" || body.personal_revision.toLowerCase() !== revision))
@@ -5843,9 +5922,10 @@ async function desktopCandidate(env, user, body) {
   });
   try {
     if (desktopIdentifyingText(prompt + "\n" + answer)) return await finish();
-    const [official, items] = await Promise.all([
-      desktopCanonicalQuestion(env, serial), desktopCommunityItems(env, serial)
+    const [official, prepared, shared] = await Promise.all([
+      desktopCanonicalQuestion(env, serial), desktopBeginnerItems(env, serial), desktopCommunityItems(env, serial)
     ]);
+    const items = [...prepared,...shared];
     if (!official?.explanation || !official.stem) return await finish();
     // Reading the official record can span a settings change from another device.
     // Recheck before sending personal material upstream as well as on publication.
@@ -5867,8 +5947,7 @@ async function desktopCandidate(env, user, body) {
     const content = candidate.answer.trim();
     if (!question || !content || question.length > 120 || content.length > 360 || /[<>]/.test(question + content)
         || desktopIdentifyingText(question + "\n" + content)) return await finish();
-    const questionKey = value => value.normalize("NFKC").toLowerCase().replace(/[\s?？。.!！]+/gu, "");
-    if (items.some(item => questionKey(item.question) === questionKey(question))) return await finish();
+    if (items.some(item => desktopQuestionKey(item.question) === desktopQuestionKey(question))) return await finish();
     return await finish(question, content);
   } catch (error) {
     // Keep the deduplication key. Release this lease so a transient upstream
@@ -5877,4 +5956,89 @@ async function desktopCandidate(env, user, body) {
       + "&status=eq.generating&lease=eq." + claim.lease, {method:"PATCH",body:JSON.stringify({started_at:"2000-01-01T00:00:00Z"})});
     throw error;
   }
+}
+
+// An ASV publishing key is bound to a personal ChatGPT sign-in via its OIDC
+// nonce. Only this ASV-specific key is needed after enrollment.
+function desktopPublishingKey(request) {
+  const key = request.headers.get("X-ASV-Personal-Key") || "";
+  if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(key))
+    throw desktopError(401, "personal_auth_required", "個人のChatGPTのQ&A登録設定を開いて接続してください。");
+  return key;
+}
+
+async function desktopDigest(text) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+function desktopHex(bytes) {
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function desktopPublishingKeyHash(key) {
+  return desktopHex(await desktopDigest("ASV publishing credential v1:" + key));
+}
+
+async function desktopPersonalActor(request, env) {
+  const digest = await desktopPublishingKeyHash(desktopPublishingKey(request));
+  const [row] = await desktopRows(env, "desktop_ai_personal_keys?select=actor_id&key_hash=eq." + digest + "&limit=1");
+  if (!row?.actor_id) throw desktopError(401, "personal_auth_required", "個人のChatGPTのQ&A登録設定で接続を確認してください。");
+  return row.actor_id;
+}
+
+function desktopJWTBytes(part) {
+  return base64ToUint8Array(part.replace(/-/g, "+").replace(/_/g, "/"));
+}
+
+async function desktopPersonalActivate(request, env) {
+  if (request.method !== "POST") throw workerError(405, "この操作にはPOSTが必要です。");
+  const key = desktopPublishingKey(request);
+  const {id_token: token, client_id: client} = await desktopBody(request);
+  const invalid = () => desktopError(401, "personal_login_required", "Q&A登録用に、もう一度個人のChatGPTにサインインしてください。");
+  if (typeof token !== "string" || token.length > 24576 || typeof client !== "string" ||
+      !client || client.length > 256 || client === "dynamic_agent_client") throw invalid();
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) throw invalid();
+  const issuer = "https://auth.openai.com";
+  const decoder = new TextDecoder("utf-8", {fatal:true});
+  let header, claims;
+  try {
+    header = JSON.parse(decoder.decode(desktopJWTBytes(parts[0])));
+    claims = JSON.parse(decoder.decode(desktopJWTBytes(parts[1])));
+  } catch { throw invalid(); }
+  const aud = Array.isArray(claims?.aud) ? claims.aud : [claims?.aud];
+  const now = Date.now() / 1000;
+  const expectedNonce = btoa(String.fromCharCode(...await desktopDigest("ASV desktop Q&A v1:" + key)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  if (header?.alg !== "RS256" || !header.kid || typeof header.kid !== "string" || header.crit !== undefined ||
+      claims?.iss !== issuer || claims.nonce !== expectedNonce || !aud.includes(client) ||
+      ((claims.azp !== undefined || aud.length > 1) && claims.azp !== client) ||
+      typeof claims.sub !== "string" || !claims.sub || claims.sub.length > 512 ||
+      !Number.isFinite(claims.iat) || claims.iat > now + 5 ||
+      !Number.isFinite(claims.exp) || claims.exp <= now || claims.exp <= claims.iat ||
+      (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now + 5))) throw invalid();
+  let keys;
+  try {
+    const result = await fetch(issuer + "/.well-known/jwks.json", {
+      redirect:"manual", cf:{cacheEverything:true, cacheTtl:300}, signal:AbortSignal.timeout(10000)
+    });
+    if (!result.ok) throw new Error();
+    keys = (await result.json()).keys;
+    if (!Array.isArray(keys)) throw new Error();
+  } catch { throw desktopError(503, "personal_auth_unavailable", "ChatGPTの本人確認サービスに接続できません。時間をおいて再試行してください。"); }
+  const jwk = keys.find(k => k?.kid === header.kid && k.kty === "RSA" &&
+    (!k.use || k.use === "sig") && (!k.alg || k.alg === "RS256"));
+  if (!jwk) throw invalid();
+  try {
+    const pub = await crypto.subtle.importKey("jwk", jwk, {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"}, false, ["verify"]);
+    if (pub.algorithm.modulusLength < 2048 ||
+        !await crypto.subtle.verify("RSASSA-PKCS1-v1_5", pub, desktopJWTBytes(parts[2]),
+          new TextEncoder().encode(parts[0] + "." + parts[1]))) throw invalid();
+  } catch { throw invalid(); }
+  const identity = desktopHex(await desktopDigest(JSON.stringify([issuer,client,claims.sub])));
+  const activated = await callWorkerRpc(env, "desktop_ai_activate_personal", {
+    p_identity_hash:identity, p_key_hash:await desktopPublishingKeyHash(key)
+  });
+  if (activated !== true) throw invalid();
+  return {ok:true};
 }

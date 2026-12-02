@@ -2,17 +2,17 @@
 
 ## デスクトップ版の学校AIを有効にする
 
-1. Supabase SQL Editorで `workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。生徒の「みんなのQ&A」の候補・承認・取り下げは `desktop_ai_qa` で管理する。事前に用意した「やさしいQ&A」は `question_beginner_qa` から読む。
+1. Supabase SQL Editorで `workers/sql/desktop_personal_auth.sql`、`workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。生徒の「みんなのQ&A」の候補・承認・取り下げは `desktop_ai_qa` で管理する。事前に用意した「やさしいQ&A」は `question_beginner_qa` から読む。
 2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
 3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。下記のメール配信設定を確認し、利用者が確認コードを学校メールで受け取れるようにする。
-4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「やさしいQ&A」と「みんなのQ&A」をそれぞれ開き、その後テスト用の学校アカウントでログインして、初回の登録方法選択を確認する。
-5. 予算はMac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校AI・個人ChatGPTの会話からのQ&A候補作成がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
+4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「みんなのQ&A」を開き、事前作成分と利用者の質問が同じ一覧で読めることを確認する。テスト用の学校アカウントでは、自動登録への同意前と取り消し後に学校のAIで質問できないことを確認する。
+5. 予算はMac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校アカウントで認証した生徒の学校AI・個人ChatGPTの会話から学校が作るQ&A候補がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
 
 ### 学校の利用資格
 
 Supabase Authが確認したメールアドレスのドメインが `st.spec.ed.jp` と完全一致し、アカウントが有効なら、ASV上の役割を問わず自動承認する。生徒名簿の登録は不要。以前の名簿に行を追加・削除しても利用資格には影響しない。個別に利用を停止する場合は、既存のASVアカウント停止機能を使う。
 
-「学校のAI」「個人のChatGPT」のQ&A設定はアカウントごとにそれぞれ保存する。更新時は先に最新版の `desktop_ai.sql`、次にWorker、最後にデスクトップアプリを反映する。既存の学校用設定は引き継ぎ、個人用は本人が初めて設定を確定した後の新しいやり取りから有効になる。
+「学校のAI」「個人のChatGPT」のQ&A設定はアカウントごとにそれぞれ保存する。更新時は `desktop_personal_auth.sql`、`desktop_ai.sql`、Worker、新しいデスクトップアプリの順に反映する。学校のAIは既存の利用者にも新しい自動登録条件を提示し、同意が記録された後に質問できる。
 
 ### 学校メールの確認コード
 
@@ -25,7 +25,11 @@ Authのメールテンプレート **Confirm signup** と **Magic link or OTP** 
 <p>確認コード　<strong>{{ .Token }}</strong></p>
 ```
 
-「質問に使うAI」と「みんなのQ&Aへの登録方法」は利用者ごとの設定。前者は学校のAIと個人のChatGPTのどちらに質問するかを選ぶ。後者は各AIについて、本人が「自動登録」「その都度承認」「登録しない」のいずれかを確定するまで未設定として扱う。 Web版への掲載はAIごとに本人が明示的に選択する。対象は同意後に始めた新しいやり取りから公開されたQ&Aとする。
+「質問に使うAI」と「みんなのQ&Aへの登録方法」は利用者ごとの設定。前者は学校のAIと個人のChatGPTのどちらに質問するかを選ぶ。学校のAIを選んだ利用者は、デスクトップ版への自動登録を承認して利用を開始する。個人のChatGPTでは、学校の在籍にかかわらず「自動登録」「その都度承認」「登録しない」を選べる。Web版への掲載はAIごとに本人が明示的に選択する。対象は同意後に始めた新しいやり取りから公開されたQ&Aとする。
+
+### 学校アカウントを使わない個人のChatGPTからの登録
+
+本人のChatGPTプランで短いQ&Aを作成し、登録設定とともにASVへ送る。初めて共有を選ぶとき、WorkerはOpenAIが署名したIDトークンとASVの投稿専用鍵を結び付ける。OpenAIの公開鍵で署名・発行元・有効期間・対象クライアント・投稿専用鍵から導いたnonceを検証する。データベースには投稿者と鍵のハッシュを保存する。OpenAIのアクセス・更新トークンはASVに送らない。個人プランで生成した分は学校の利用額・利用人数の集計に含めない。
 
 ### 学校のモデルとエフォート
 

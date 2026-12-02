@@ -38,6 +38,7 @@ test('desktop school AI: database privacy, per-account consent, publication and 
       revision uuid not null default gen_random_uuid())`);
     await db.query('insert into auth.users(id,email) values ($1,$2), ($3,$4)', [owner,'first@st.spec.ed.jp',other,'second@st.spec.ed.jp']);
     const original = await one("insert into desktop_ai_settings(user_id,mode) values ($1,'auto') returning revision",[owner]);
+    await db.exec(migration('desktop_personal_auth.sql'));
     for (let i = 0; i < 2; i++) {
       await db.exec(migration('desktop_ai.sql'));
       await db.exec(migration('desktop_ai_usage_report.sql'));
@@ -50,6 +51,11 @@ test('desktop school AI: database privacy, per-account consent, publication and 
           has_table_privilege($1,'public.desktop_ai_qa','select') as qa,
           has_table_privilege($1,'public.desktop_ai_students','insert') as enroll,
           has_table_privilege($1,'public.desktop_ai_settings','update') as consent,
+          has_table_privilege($1,'public.desktop_ai_personal_settings','select') as external_settings,
+          has_function_privilege($1,'public.desktop_ai_school_terms(uuid,boolean,boolean)','execute') as school_terms,
+          has_function_privilege($1,'public.desktop_ai_set_personal_sharing(uuid,text,boolean)','execute') as external_settings_rpc,
+          has_function_privilege($1,'public.desktop_ai_personal_submit(uuid,uuid,text,uuid,uuid,text,text)','execute') as external_submit,
+          has_function_privilege($1,'public.desktop_ai_personal_decide(uuid,uuid,text,uuid,boolean)','execute') as external_decide,
           has_table_privilege($1,'public.desktop_ai_usage','select') as usage,
           has_function_privilege($1,'public.desktop_ai_decide(uuid,uuid,text,boolean)','execute') as decide,
           has_function_privilege($1,'public.desktop_ai_web_qa_index()','execute') as web_index,
@@ -152,6 +158,7 @@ test('Web consent migration and legacy RPC signatures never expand old publicati
     await db.query(`insert into desktop_ai_qa(id,owner_id,turn_id,serial,source,status,question,answer,published_at)
       values($1,$2,gen_random_uuid(),'A06-048','school','published','旧公開','旧回答',now()),
             ($3,$2,gen_random_uuid(),'A06-048','school','pending','旧候補','旧回答',null)`,[oldPost,owner,pending]);
+    await db.exec(readFileSync(join(__dirname,'../workers/sql/desktop_personal_auth.sql'),'utf8'));
     await db.exec(sql);
     const settings = async (mode,web) => (await db.query('select desktop_ai_set_provider_mode($1,$2,$3,$4) as v',
       [owner,'school',mode,web])).rows[0].v;
@@ -185,6 +192,7 @@ test('school AI monthly budget reservations, reconciliation, month rollover and 
   const budget = async id => (await db.query('select amount_usd::float8 as amount, closed_at is null as open from desktop_ai_budget_ledger where id=$1',[id])).rows[0];
   try {
     await db.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users(id uuid primary key,email text)');
+    await db.exec(migration('desktop_personal_auth.sql'));
     await db.exec(migration('desktop_ai.sql'));
     await db.query('insert into auth.users(id) values($1),($2)',[owner,other]);
     const legacy = (await db.query("insert into desktop_ai_usage(user_id,turn_id,kind,model,status) values($1,gen_random_uuid(),'chat','old','complete') returning id",[owner])).rows[0].id;

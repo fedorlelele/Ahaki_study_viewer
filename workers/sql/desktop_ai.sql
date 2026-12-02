@@ -19,6 +19,7 @@ alter table public.desktop_ai_settings
   add column if not exists personal_mode text check (personal_mode in ('auto','review','off')),
   add column if not exists personal_revision uuid,
   add column if not exists school_web boolean,
+  add column if not exists school_auto_consent boolean not null default false,
   add column if not exists personal_web boolean,
   add column if not exists preferred_provider text not null default 'school'
     check (preferred_provider in ('school','personal'));
@@ -66,6 +67,28 @@ create table if not exists public.desktop_ai_qa (
 alter table public.desktop_ai_qa
   add column if not exists personal_per_settings boolean not null default false,
   add column if not exists web_share_revision uuid;
+-- External ChatGPT authors are identified independently of school email accounts.
+alter table public.desktop_ai_qa
+  alter column owner_id drop not null,
+  add column if not exists personal_actor_id uuid references public.desktop_ai_personal_actors(id) on delete cascade;
+do $$ begin
+  if not exists (select from pg_constraint where conrelid='public.desktop_ai_qa'::regclass and conname='desktop_ai_one_author') then
+    alter table public.desktop_ai_qa add constraint desktop_ai_one_author
+      check ((owner_id is not null and personal_actor_id is null) or (owner_id is null and personal_actor_id is not null and source='personal'));
+  end if;
+end $$;
+create unique index if not exists desktop_ai_personal_turn_idx on public.desktop_ai_qa(personal_actor_id,turn_id);
+create index if not exists desktop_ai_personal_started_idx on public.desktop_ai_qa(personal_actor_id,started_at)
+  where personal_actor_id is not null;
+create table if not exists public.desktop_ai_personal_settings (
+  actor_id uuid primary key references public.desktop_ai_personal_actors(id) on delete cascade,
+  personal_mode text not null check (personal_mode in ('auto','review','off')),
+  personal_web boolean not null, personal_revision uuid not null default gen_random_uuid()
+);
+alter table public.desktop_ai_personal_settings enable row level security;
+revoke all on public.desktop_ai_personal_settings from public, anon, authenticated;
+grant select,insert,update,delete on public.desktop_ai_personal_settings to service_role;
+
 -- No backfill: existing published posts, pending drafts and receipts remain desktop-only.
 create index if not exists desktop_ai_web_published_idx on public.desktop_ai_qa(serial,published_at,id)
   where status='published' and web_share_revision is not null;
@@ -109,7 +132,7 @@ begin
         or (p_web_share is not null and desktop_ai_settings.personal_web is distinct from p_web_share);
   else
     insert into desktop_ai_settings(user_id,mode,school_web) values (p_user,p_mode,p_web_share)
-      on conflict (user_id) do update set mode=excluded.mode,revision=gen_random_uuid(),school_web=excluded.school_web
+      on conflict (user_id) do update set mode=excluded.mode,revision=gen_random_uuid(),school_web=excluded.school_web,school_auto_consent=false
       where desktop_ai_settings.mode is distinct from excluded.mode
         or (p_web_share is not null and desktop_ai_settings.school_web is distinct from p_web_share);
   end if;
@@ -127,9 +150,50 @@ begin
     update desktop_ai_qa set web_share_revision=null
       where owner_id=p_user and source=p_source and status='pending' and web_share_revision is not null;
   end if;
-  return jsonb_build_object('mode',s.mode,'personal_mode',s.personal_mode,'school_revision',s.revision,
+  return jsonb_build_object('mode',s.mode,'school_auto_consent',s.school_auto_consent,'personal_mode',s.personal_mode,'school_revision',s.revision,
     'personal_revision',s.personal_revision,'school_web',s.school_web,'personal_web',s.personal_web);
 end $$;
+
+-- A historical 'auto' preference is not consent to making registration a condition of API use.
+create or replace function public.desktop_ai_school_terms(p_user uuid,p_accept boolean,p_web_share boolean)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare
+  old_consent boolean;
+  result jsonb;
+  current_revision uuid;
+begin
+  if p_accept is null or p_web_share is null or (p_web_share and not p_accept) then
+    raise exception 'invalid school consent' using errcode='22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_user::text,0));
+  select school_auto_consent into old_consent from desktop_ai_settings where user_id=p_user;
+  result := desktop_ai_set_provider_mode(p_user,'school',case when p_accept then 'auto' else 'off' end,p_web_share);
+  update desktop_ai_settings set school_auto_consent=p_accept,
+    revision=case when old_consent is distinct from p_accept then gen_random_uuid() else revision end
+    where user_id=p_user returning revision into current_revision;
+  if old_consent is distinct from p_accept then
+    update desktop_ai_qa set status='none',question=null,answer=null,lease=null where owner_id=p_user and source='school' and status='generating';
+    update desktop_ai_qa set web_share_revision=null where owner_id=p_user and source='school' and status='pending';
+  end if;
+  return result || jsonb_build_object('school_auto_consent',p_accept,'school_revision',current_revision);
+end $$;
+
+-- Make charging for a new-policy school question atomic with checking the terms revision.
+-- Pre-migration receipts and historical ledger imports do not carry this marker on insertion.
+create or replace function public.desktop_ai_check_chat_consent() returns trigger language plpgsql set search_path=public,pg_temp as $$
+begin
+  if new.kind='chat' and new.status='started' and new.settings_revision is not null then
+    perform pg_advisory_xact_lock(hashtextextended(new.user_id::text,0));
+    if not exists(select from desktop_ai_settings where user_id=new.user_id and mode='auto' and school_auto_consent and revision=new.settings_revision) then
+      raise exception 'school auto-registration consent changed' using errcode='PT403';
+    end if;
+  end if;
+  return new;
+end $$;
+revoke execute on function public.desktop_ai_check_chat_consent() from public,anon,authenticated;
+drop trigger if exists desktop_ai_check_chat_consent on public.desktop_ai_usage;
+create trigger desktop_ai_check_chat_consent before insert on public.desktop_ai_usage
+  for each row execute function public.desktop_ai_check_chat_consent();
 
 -- A legacy client cannot expand the audience. A change of mode requires a new
 -- Web confirmation, while re-saving the same old mode preserves the existing choice.
@@ -280,6 +344,101 @@ create or replace function public.desktop_ai_decide(p_user uuid,p_id uuid,p_acti
 returns jsonb language sql set search_path=public,pg_temp as $$
   select desktop_ai_decide(p_user,p_id,p_action,p_admin,null)
 $$;
+
+create or replace function public.desktop_ai_set_personal_sharing(p_actor uuid,p_mode text,p_web boolean)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare s desktop_ai_personal_settings;
+begin
+  if p_mode is null or p_mode not in ('auto','review','off') or p_web is null or (p_web and p_mode='off') then
+    raise exception 'invalid personal sharing mode' using errcode='22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_actor::text,2));
+  insert into desktop_ai_personal_settings(actor_id,personal_mode,personal_web) values (p_actor,p_mode,p_web)
+    on conflict (actor_id) do update set personal_mode=p_mode,personal_web=p_web,personal_revision=gen_random_uuid()
+    where (desktop_ai_personal_settings.personal_mode,desktop_ai_personal_settings.personal_web) is distinct from (p_mode,p_web);
+  if found then
+    if p_mode='off' then
+      update desktop_ai_qa set status='none',question=null,answer=null,web_share_revision=null where personal_actor_id=p_actor and status='pending';
+    else
+      update desktop_ai_qa set web_share_revision=null where personal_actor_id=p_actor and status='pending';
+    end if;
+  end if;
+  select * into strict s from desktop_ai_personal_settings where actor_id=p_actor;
+  return to_jsonb(s) - 'actor_id';
+end $$;
+
+-- Accept only a short Q&A from a verified personal contributor. No school funds or transcript are involved.
+create or replace function public.desktop_ai_personal_submit(p_actor uuid,p_turn uuid,p_serial text,p_revision uuid,p_web_revision uuid,p_question text,p_answer text)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare
+  s desktop_ai_personal_settings;
+  r desktop_ai_qa;
+  publish_status text;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_actor::text,2));
+  select * into s from desktop_ai_personal_settings where actor_id=p_actor;
+  if not found or s.personal_mode='off' or s.personal_revision is distinct from p_revision then
+    return jsonb_build_object('status','none');
+  end if;
+  select * into r from desktop_ai_qa where personal_actor_id=p_actor and turn_id=p_turn;
+  if found then
+    if r.serial <> p_serial then return jsonb_build_object('status','conflict'); end if;
+    return desktop_ai_candidate_result(r);
+  end if;
+  if (select count(*) from desktop_ai_qa where personal_actor_id=p_actor and started_at>now()-interval '1 minute') >= 20 then
+    return jsonb_build_object('status','rate_limited');
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_serial || desktop_ai_question_key(p_question),1));
+  if exists(select from desktop_ai_qa where serial=p_serial and status='published' and desktop_ai_question_key(question)=desktop_ai_question_key(p_question)) then
+    publish_status := 'none';
+  else
+    publish_status := case when s.personal_mode='auto' then 'published' else 'pending' end;
+  end if;
+  insert into desktop_ai_qa(personal_actor_id,turn_id,serial,source,status,question,answer,published_at,web_share_revision)
+    values(p_actor,p_turn,p_serial,'personal',publish_status,
+      case when publish_status<>'none' then p_question end,case when publish_status<>'none' then p_answer end,
+      case when publish_status='published' then now() end,
+      case when publish_status<>'none' and s.personal_web and p_web_revision=p_revision then p_revision end)
+    returning * into r;
+  return desktop_ai_candidate_result(r);
+end $$;
+
+create or replace function public.desktop_ai_personal_decide(p_actor uuid,p_id uuid,p_action text,p_web_revision uuid,p_admin boolean)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare
+  r desktop_ai_qa;
+  author uuid;
+  s desktop_ai_personal_settings;
+  next_status text;
+begin
+  select personal_actor_id into author from desktop_ai_qa where id=p_id;
+  if author is null or (author is distinct from p_actor and not (p_admin and p_action='withdraw')) then
+    return jsonb_build_object('status','missing');
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended(author::text,2));
+  select * into r from desktop_ai_qa where id=p_id for update;
+  select * into s from desktop_ai_personal_settings where actor_id=author;
+  if p_action='approve' and r.status='pending' and s.personal_mode<>'off' then
+    perform pg_advisory_xact_lock(hashtextextended(r.serial || desktop_ai_question_key(r.question),1));
+    next_status := case when exists(select from desktop_ai_qa where serial=r.serial and status='published' and desktop_ai_question_key(question)=desktop_ai_question_key(r.question)) then 'none' else 'published' end;
+  elsif (p_action='dismiss' and r.status='pending') or (p_action='withdraw' and r.status='published') then
+    next_status := 'none';
+  else
+    return desktop_ai_candidate_result(r);
+  end if;
+  update desktop_ai_qa set status=next_status,
+    question=case when next_status='published' then question end,answer=case when next_status='published' then answer end,
+    published_at=case when next_status='published' then now() end,
+    web_share_revision=case when next_status='published' and s.personal_web and s.personal_revision=p_web_revision
+      and r.web_share_revision=p_web_revision then p_web_revision end
+    where id=p_id returning * into r;
+  return desktop_ai_candidate_result(r);
+end $$;
+
+revoke execute on function public.desktop_ai_school_terms(uuid,boolean,boolean),public.desktop_ai_set_personal_sharing(uuid,text,boolean),
+  public.desktop_ai_personal_submit(uuid,uuid,text,uuid,uuid,text,text),public.desktop_ai_personal_decide(uuid,uuid,text,uuid,boolean) from public,anon,authenticated;
+grant execute on function public.desktop_ai_school_terms(uuid,boolean,boolean),public.desktop_ai_set_personal_sharing(uuid,text,boolean),
+  public.desktop_ai_personal_submit(uuid,uuid,text,uuid,uuid,text,text),public.desktop_ai_personal_decide(uuid,uuid,text,uuid,boolean) to service_role;
 
 -- Aggregate inside PostgreSQL so the public Web index is independent of PostgREST's row limit.
 create or replace function public.desktop_ai_web_qa_index() returns jsonb
