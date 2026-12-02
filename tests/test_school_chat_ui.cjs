@@ -74,6 +74,33 @@ test('per-question chat supports Markdown, Japanese input, follow-ups, reopening
   assert.deepEqual(Array.from(ui.calls.filter(c=>c[0]==='send')[1][2].messages,m=>m.content),['最初の質問','**理由**','続きの下書き']);
 });
 
+test('the chat menu keeps reading controls out of the conversation and full-width reading preserves the draft', async t => {
+  const ui = setup(t);
+  ui.chat.open(first,ui.launcher);
+  await waitForState(() => !ui.$('[data-form=send]').hidden, 'school profile is ready');
+  ui.type('質問'); ui.enter(); await settle();
+  ui.type('続きの質問');
+  const options = ui.$('[data-act=options]');
+  const expand = ui.$('[data-act=expand]');
+  assert.equal(ui.$('#sc-options').hidden,true);
+  assert.equal(ui.$('.sc-content').tabIndex,0);
+  options.click();
+  assert.equal(options.getAttribute('aria-expanded'),'true');
+  assert.equal(ui.$('[data-form=send]').hidden,true);
+  expand.click();
+  assert.equal(ui.$('main').inert,true);
+  assert.equal(expand.getAttribute('aria-pressed'),'true');
+  assert.equal(ui.d.activeElement.textContent,'学校AIの回答');
+  assert.equal(ui.$('#sc-input').value,'続きの質問');
+  options.click(); expand.click();
+  assert.equal(ui.$('main').inert,false);
+  options.click(); ui.$('[data-act=read-answer]').click();
+  assert.equal(ui.$('#sc-options').hidden,true);
+  assert.equal(ui.d.activeElement.textContent,'学校AIの回答');
+  ui.chat.close();
+  assert.equal(ui.d.activeElement,ui.launcher);
+});
+
 test('school OTP login and mandatory shared settings precede sending; public auto-registration starts unchecked', async t => {
   const ui=setup(t,{user:null,agreed:false,mobile:true});
   ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('.sc-auth').hidden, 'email sign-in is ready');

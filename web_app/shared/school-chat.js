@@ -11,10 +11,13 @@
     panel.setAttribute("aria-labelledby", "sc-title");
     panel.innerHTML = `
       <div class="sc-bar">
-        <div><h2 id="sc-title" tabindex="-1">学校AIに質問</h2><p class="sc-problem"></p></div>
-        <button type="button" data-act="close" aria-label="チャットを閉じて問題に戻る">閉じる</button>
+        <div class="sc-bar-title"><h2 id="sc-title" tabindex="-1" aria-describedby="sc-serial">学校AI</h2><span class="sc-problem" id="sc-serial"></span></div>
+        <div class="sc-bar-actions">
+          <button type="button" data-act="options" aria-expanded="false" aria-controls="sc-options"><span class="sc-menu-name">メニュー</span><span class="sc-menu-short">操作</span></button>
+          <button type="button" data-act="close" aria-label="チャットを閉じて問題に戻る">閉じる</button>
+        </div>
       </div>
-      <div class="sc-content">
+      <div class="sc-content" role="region" aria-label="チャットの内容">
         <section class="sc-auth sc-stack" aria-label="学校アカウントでログイン" hidden>
           <p>確認済みの学校メール（@st.spec.ed.jp）で利用できます。</p>
           <form class="sc-stack" data-form="email">
@@ -33,30 +36,38 @@
           <p>このアカウントでは学校AIを利用できません。確認済みの学校メール（@st.spec.ed.jp）でログインしてください。</p>
           <button type="button" data-act="sign-out">現在のアカウントからログアウト</button>
         </div>
-        <details class="sc-settings" hidden>
-          <summary>Q&amp;Aの自動登録と公開範囲</summary>
-          <form class="sc-stack" data-form="settings">
-            <p>これからの質問と回答から、他の人の学習に役立つ内容を短いQ&amp;Aにまとめます。登録したQ&amp;Aは、Web版・Mac版・Windows版の「みんなのQ&amp;A」で、ログインしていない人も読めます。会話の全文や投稿者名は公開しません。</p>
-            <label class="sc-checkbox"><input type="checkbox" id="sc-consent"><span>Q&amp;Aの自動登録とWeb版・Mac版・Windows版での公開に同意して、学校AIを使う</span></label>
-            <p class="sc-help">以前デスクトップ版だけへの公開を選んだ方は、ここで改めて同意してください。過去のQ&amp;Aの掲載先はそのままです。この設定は3つの版で共通です。</p>
-            <button type="submit">設定を保存</button>
-          </form>
-        </details>
+        <section id="sc-options" class="sc-stack" aria-label="チャットメニュー" hidden>
+          <p class="sc-subject"></p>
+          <div class="sc-buttons">
+            <button type="button" data-act="read-answer" hidden>最新の回答を読む</button>
+            <button type="button" data-act="expand" aria-pressed="false">全画面で読む</button>
+          </div>
+          <p id="sc-keys">Enterで送信、Shift＋Enterで改行</p>
+          <details class="sc-settings" hidden>
+            <summary>Q&amp;Aの自動登録と公開範囲</summary>
+            <form class="sc-stack" data-form="settings">
+              <p>これからの質問と回答から、他の人の学習に役立つ内容を短いQ&amp;Aにまとめます。登録したQ&amp;Aは、Web版・Mac版・Windows版の「みんなのQ&amp;A」で、ログインしていない人も読めます。会話の全文や投稿者名は公開しません。</p>
+              <label class="sc-checkbox"><input type="checkbox" id="sc-consent"><span>Q&amp;Aの自動登録とWeb版・Mac版・Windows版での公開に同意して、学校AIを使う</span></label>
+              <p class="sc-help">以前デスクトップ版だけへの公開を選んだ方は、ここで改めて同意してください。過去のQ&amp;Aの掲載先はそのままです。この設定は3つの版で共通です。</p>
+              <button type="submit">設定を保存</button>
+            </form>
+          </details>
+        </section>
         <p class="sc-status" role="status" aria-live="polite" aria-atomic="true"></p>
         <button type="button" data-act="reload" hidden>利用資格を再確認</button>
-        <div class="sc-history" role="region" aria-label="この問題の会話"></div>
+        <div class="sc-history"></div>
       </div>
       <form class="sc-compose" data-form="send" hidden>
-        <label for="sc-input">この問題について質問</label>
-        <textarea id="sc-input" rows="2" aria-describedby="sc-keys" maxlength="60000"></textarea>
-        <div class="sc-buttons"><small id="sc-keys">Enterで送信、Shift＋Enterで改行</small><button class="sc-primary" type="submit">送信</button></div>
-        <button type="button" data-act="read-answer" hidden>最新の回答を読む</button>
+        <label class="sc-visually-hidden" for="sc-input">この問題について質問</label>
+        <textarea id="sc-input" rows="1" placeholder="質問を入力" aria-describedby="sc-keys" maxlength="60000"></textarea>
+        <button class="sc-primary" type="submit">送信</button>
       </form>`;
     document.body.appendChild(panel);
     const find = selector => panel.querySelector(selector);
     const form = name => find('[data-form="' + name + '"]');
     const action = name => find('[data-act="' + name + '"]');
     const input = find("#sc-input"), consent = find("#sc-consent");
+    const content = find(".sc-content"), options = find("#sc-options");
     const status = find(".sc-status"), history = find(".sc-history"), settings = find(".sc-settings");
     const mobile = window.matchMedia?.("(max-width: 800px)");
     const threads = new Map();
@@ -65,6 +76,7 @@
     let profile = null, profileError = "", loading = false, saving = false;
     let accountRequest = new AbortController(), current = null, opener = null;
     let otpEmail = "", authBusy = false, authNotice = "", settingsNotice = "";
+    let optionsOpen = false, wide = false, conversationScroll = 0;
 
     const allowed = () => profile?.eligible && profile.mode === "auto" &&
       profile.school_auto_consent === true && profile.school_web === true && !!profile.school_revision;
@@ -98,10 +110,11 @@
         details.append(make("summary","登録されたQ&Aを見る"));
         const item = candidate.item;
         details.append(make("strong","質問"), make("p",item.question), make("strong","回答"), make("p",item.answer));
-        section.append(make("p",item.web_share ? "Web版・Mac版・Windows版のみんなのQ&Aに登録しました。" : "Mac版・Windows版のみんなのQ&Aに登録しました。"),details);
-        section.append(itemButton("このQ&Aを取り下げる", () => {
+        details.append(make("p",item.web_share ? "Web版・Mac版・Windows版のみんなのQ&Aに登録しました。" : "Mac版・Windows版のみんなのQ&Aに登録しました。"));
+        details.append(itemButton("このQ&Aを取り下げる", () => {
           if (window.confirm("このQ&Aをすべての掲載先から取り下げますか？")) changeCandidate(turn,owner,serial,true);
         }));
+        section.append(details);
       } else if (candidate.status === "error") {
         section.append(make("p","回答を受け取りましたが、Q&Aの登録処理を完了できませんでした。"));
         if (turn.receipt) section.append(itemButton("Q&Aの登録処理を再試行", () => changeCandidate(turn,owner,serial,false)));
@@ -142,28 +155,38 @@
     function renderControls(resetDraft = false) {
       if (panel.hidden) return;
       const t = thread();
-      find(".sc-auth").hidden = !userKnown || !!userId || !apiBase || !supabaseClient;
+      options.hidden = !optionsOpen;
+      action("options").setAttribute("aria-expanded", String(optionsOpen));
+      history.hidden = optionsOpen;
+      content.tabIndex = !optionsOpen && t?.turns.length ? 0 : -1;
+      find(".sc-auth").hidden = optionsOpen || !userKnown || !!userId || !apiBase || !supabaseClient;
       form("email").hidden = !!otpEmail; form("code").hidden = !otpEmail;
       for (const field of find(".sc-auth").querySelectorAll("input,button")) field.disabled = authBusy;
       find(".sc-destination").textContent = otpEmail ? otpEmail + " に確認コードを送りました。" : "";
-      find(".sc-ineligible").hidden = !userId || profile?.eligible !== false;
+      find(".sc-ineligible").hidden = optionsOpen || !userId || profile?.eligible !== false;
       settings.hidden = !userId || !profile?.eligible;
-      form("send").hidden = !allowed();
+      form("send").hidden = optionsOpen || !allowed();
       if (resetDraft) input.value = t?.draft || "";
       consent.disabled = saving;
       form("settings").querySelector("button").disabled = saving || !unsaved();
       action("reload").hidden = !profileError;
       action("read-answer").hidden = !t?.turns.some(turn => turn.answer);
       form("send").querySelector("[type=submit]").disabled = !allowed() || !!t?.pending || loading || saving || unsaved() || !input.value.trim();
-      status.textContent = !apiBase || !supabaseClient ? "学校AIの接続設定を確認できません。" :
+      const notice = !apiBase || !supabaseClient ? "学校AIの接続設定を確認できません。" :
         (!userKnown || loading) ? "学校アカウントを確認しています…" :
         profileError || authNotice || (saving ? "設定を保存しています…" : unsaved() ? "登録設定を変更しました。送信前に設定を保存してください。" : settingsNotice) ||
         (t?.pending ? "学校AIが回答を作成しています…" : t?.notice) || "";
+      status.classList.toggle("sc-visually-hidden", !optionsOpen && (
+        notice === "学校AIの回答を受け取りました。" || notice === "自動登録の設定を保存しました。学校AIに質問できます。"));
+      if (status.textContent !== notice) status.textContent = notice;
     }
     function setProfile(value, openSettings = false) {
       profile = value;
       consent.checked = !!allowed();
-      if (openSettings || !consent.checked) settings.open = !!profile?.eligible;
+      if (openSettings || !consent.checked) {
+        settings.open = !!profile?.eligible;
+        if (settings.open) optionsOpen = true;
+      }
     }
     async function refresh() {
       if (!userId || !apiBase || !supabaseClient || saving) return;
@@ -189,7 +212,7 @@
       accountRequest = new AbortController();
       userKnown = true; userId = next; threads.clear(); profile = null; profileError = "";
       authNotice = ""; settingsNotice = ""; loading = false; saving = false; authBusy = false; otpEmail = "";
-      form("email").reset(); form("code").reset(); input.value = ""; settings.open = false;
+      form("email").reset(); form("code").reset(); input.value = ""; settings.open = false; optionsOpen = false; conversationScroll = 0;
       renderHistory(); renderControls(true);
       if (next && !panel.hidden) {
         // Supabase releases its auth lock after the notification callback returns.
@@ -234,8 +257,12 @@
       });
     }
     function layout() {
-      const narrow = !panel.hidden && !!mobile?.matches;
-      if (narrow) {
+      const modal = !panel.hidden && (wide || !!mobile?.matches);
+      document.body.classList.toggle("asv-school-chat-wide", !panel.hidden && wide);
+      action("expand").hidden = !!mobile?.matches;
+      action("expand").setAttribute("aria-pressed", String(wide));
+      action("expand").textContent = wide ? "サイドバーに戻す" : "全画面で読む";
+      if (modal) {
         panel.setAttribute("role","dialog"); panel.setAttribute("aria-modal","true");
         for (const sibling of document.body.children) {
           if (sibling !== panel && !sibling.inert && !["SCRIPT","STYLE","LINK"].includes(sibling.tagName)) {
@@ -260,25 +287,47 @@
     function open(question, trigger) {
       if (!question?.serial || !question.context) return;
       current = question; opener = trigger; settingsNotice = ""; authNotice = ""; profileError = "";
+      optionsOpen = !!profile?.eligible && !allowed(); conversationScroll = 0;
       panel.hidden = false; document.body.classList.add("asv-school-chat-open");
-      find(".sc-problem").textContent = [question.serial,question.subject].filter(Boolean).join("　");
+      find(".sc-problem").textContent = question.serial;
+      find(".sc-subject").textContent = [question.serial,question.subject].filter(Boolean).join("　");
       layout(); updateTriggers(); renderHistory(); renderControls(true);
       find("#sc-title").focus();
-      if (thread().turns.length) history.lastElementChild?.querySelector("h3")?.scrollIntoView?.({block:"nearest"});
-      else find(".sc-content").scrollTop = 0;
+      if (!optionsOpen && thread().turns.length) revealLatestAnswer();
+      else content.scrollTop = 0;
       if (userId && !saving) refresh();
     }
     mobile?.addEventListener("change",layout);
     action("close").addEventListener("click",() => close());
     action("reload").addEventListener("click",refresh);
-    action("read-answer").addEventListener("click",() => {
-      const headings = history.querySelectorAll(".sc-response h3");
-      headings[headings.length - 1]?.focus();
+    function revealLatestAnswer(focus = false) {
+      const last = Array.from(history.querySelectorAll(".sc-response h3")).at(-1);
+      if (!last) return;
+      if (focus) last.focus({preventScroll:true});
+      content.scrollTop += last.getBoundingClientRect().top - content.getBoundingClientRect().top;
+    }
+    function showOptions(open) {
+      if (open) conversationScroll = content.scrollTop;
+      optionsOpen = open;
+      renderControls();
+      content.scrollTop = open ? 0 : conversationScroll;
+    }
+    action("options").addEventListener("click", () => showOptions(!optionsOpen));
+    action("read-answer").addEventListener("click", () => {
+      showOptions(false);
+      revealLatestAnswer(true);
+    });
+    action("expand").addEventListener("click", () => {
+      wide = !wide;
+      layout();
+      showOptions(false);
+      if (history.querySelector(".sc-response")) revealLatestAnswer(true);
+      else find("#sc-title").focus();
     });
     panel.addEventListener("keydown",event => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") { event.preventDefault(); close(); return; }
-      if (event.key !== "Tab" || !mobile?.matches) return;
+      if (event.key !== "Tab" || panel.getAttribute("aria-modal") !== "true") return;
       const stops = Array.from(panel.querySelectorAll('button,input,textarea,summary,a[href],[tabindex="0"]')).filter(el =>
         !el.disabled && !el.closest("[hidden]") && (!el.closest("details:not([open])") || el.tagName === "SUMMARY"));
       const last = stops.at(-1);
@@ -299,6 +348,7 @@
         setProfile({...profile,...result});
         settingsNotice = accepted ? "自動登録の設定を保存しました。学校AIに質問できます。" : "学校AIの利用を停止しました。";
         settings.open = !accepted;
+        optionsOpen = !accepted;
       } catch (error) { if (epoch === authVersion) settingsNotice = error.message; }
       finally { if (epoch === authVersion) { saving = false; renderControls(); if (accepted && allowed() && !panel.hidden) input.focus(); } }
     });
@@ -363,7 +413,7 @@
       const turn = {id:crypto.randomUUID(),context,prompt,webRevision:profile.school_revision};
       t.pending = true; t.turns.push(turn); t.draft = ""; t.notice = ""; settingsNotice = "";
       renderHistory(); renderControls(true);
-      history.lastElementChild?.querySelector("h3")?.scrollIntoView?.({block:"nearest"});
+      content.scrollTop = content.scrollHeight;
       try {
         const result = await api.send(owner,{serial,context,messages,webRevision:turn.webRevision,turnId:turn.id},accountRequest.signal);
         if (epoch !== authVersion) return;
@@ -377,7 +427,13 @@
         if (error.code === "school_auto_consent_required") { setProfile(null); await refresh(); }
       } finally {
         t.pending = false;
-        if (epoch === authVersion && current?.serial === serial) { renderHistory(); renderControls(true); }
+        if (epoch === authVersion && current?.serial === serial) {
+          const follow = !panel.hidden && !optionsOpen && content.scrollHeight - content.scrollTop - content.clientHeight < 8;
+          const readingPosition = content.scrollTop;
+          renderHistory(); renderControls(true);
+          if (follow && turn.answer) revealLatestAnswer();
+          else content.scrollTop = readingPosition;
+        }
       }
     });
     return {open,close,isOpen: serial => !panel.hidden && current?.serial === serial};
