@@ -76,6 +76,7 @@ struct SubjectBrowser: View {
             List(options, selection: $selection) { option in
                 Text(option.label).font(settings.font()).padding(.vertical, 3).tag(option.id)
             }
+            .studyBoundary()
             .accessibilityLabel(step.title)
             .focused($listFocused)
             .accessibilityFocused($listAccessibilityFocused)

@@ -219,7 +219,7 @@ final class ChatConversationTests: XCTestCase {
 }
 
 /// Only this test URLSession uses the fixture, so account tokens never leave the process.
-private final class ChatFixtureTransport: URLProtocol {
+final class ChatFixtureTransport: URLProtocol {
     private static let retryTokens = OSAllocatedUnfairLock(initialState: Set<String>())
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -260,7 +260,9 @@ private final class ChatFixtureTransport: URLProtocol {
             let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
             let input = object?["input"] as? [[String: String]] ?? []
             let answer: String
-            if authorization == "Bearer choices" {
+            if (object?["instructions"] as? String)?.contains("国家試験教材を編集") == true {
+                answer = #"{"eligible":true,"question":"学習用の疑問","answer":"学習用の回答"}"#
+            } else if authorization == "Bearer choices" {
                 let model = object?["model"] as? String ?? "?"
                 let effort = (object?["reasoning"] as? [String: Any])?["effort"] as? String ?? "auto"
                 answer = "\(model)/\(effort)/\(input.count)"

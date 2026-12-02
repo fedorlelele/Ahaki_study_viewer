@@ -6,6 +6,12 @@ public struct ChatAccount: Identifiable {
     public let label: String
 }
 
+public struct PersonalQAAccount: Equatable {
+    public let registration: String
+    public let key: String?
+    public let sharingDisabled: Bool
+}
+
 struct OAuthTokens: Codable {
     let access: String
     let refresh: String?
@@ -21,6 +27,9 @@ struct ChatProfile: Codable {
     var tokens: OAuthTokens?
     var welcomed = false
     var modelPreferences: ChatModelPreferences?
+    var publicationKey: String?
+    var pendingPublicationKey: String?
+    var sharingDisabled: Bool?
 }
 
 struct ChatModelPreferences: Codable {

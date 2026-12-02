@@ -7,6 +7,9 @@ final class PreferencesTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = Preferences(defaults: defaults)
+        XCTAssertFalse(settings.strongBorders)
+        settings.strongBorders = true
+        XCTAssertTrue(Preferences(defaults: defaults).strongBorders)
         XCTAssertEqual(settings.chord(.largerText), KeyChord("＋"))
         XCTAssertEqual(settings.chord(.smallerText), KeyChord("−"))
         settings.size = 39

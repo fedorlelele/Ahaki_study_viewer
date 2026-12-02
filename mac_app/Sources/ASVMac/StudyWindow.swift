@@ -117,6 +117,7 @@ struct StudyWindow: View {
                             .frame(maxWidth: .infinity)
                             .id("questionTop")
                     }
+                    .studyBoundary(radius: 0)
                     .onChange(of: model.selectedID) { _, _ in scroll.scrollTo("questionTop", anchor: .top) }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
@@ -159,7 +160,8 @@ struct StudyWindow: View {
                 }
                 .padding(8).background(.background, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(focus == .search ? Color.accentColor : .secondary.opacity(0.5),
-                                                                  lineWidth: focus == .search ? 2 : 1))
+                                                                  lineWidth: focus == .search ? 2 : 1).allowsHitTesting(false))
+                .studyBoundary(radius: 7, focused: focus == .search)
                 Button { showingSubjectBrowser = true } label: {
                     Label("教科から探す", systemImage: "books.vertical")
                 }.font(settings.font(-4)).disabled(model.bank == nil)
@@ -205,6 +207,7 @@ struct StudyWindow: View {
                     }
                 }
                 .listStyle(.sidebar).accessibilityLabel("問題の検索結果").focused($focus, equals: .results)
+                .studyBoundary(radius: 0)
                 .onChange(of: model.index) { _, _ in
                     if let id = model.selectedID { proxy.scrollTo(id) }
                 }

@@ -116,6 +116,7 @@ struct KeyChord: Codable, Equatable {
     static let textSizes: ClosedRange<Double> = 14...40
     let defaults: UserDefaults
     @Published var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); applyAppearance() } }
+    @Published var strongBorders: Bool { didSet { defaults.set(strongBorders, forKey: "strongBorders") } }
     @Published var family: ReadingFont { didSet { defaults.set(family.rawValue, forKey: "family") } }
     @Published var size: Double { didSet { defaults.set(size, forKey: "size") } }
     @Published var spacing: Double { didSet { defaults.set(spacing, forKey: "spacing") } }
@@ -128,6 +129,7 @@ struct KeyChord: Codable, Equatable {
         self.defaults = defaults
         defaults.register(defaults: ["size": 20.0, "spacing": 5.0, "rate": 0.5, "shortcutsEnabled": true])
         appearance = AppearanceMode(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .system
+        strongBorders = defaults.bool(forKey: "strongBorders")
         family = ReadingFont(rawValue: defaults.string(forKey: "family") ?? "") ?? .system
         size = min(Self.textSizes.upperBound, max(Self.textSizes.lowerBound, defaults.double(forKey: "size")))
         spacing = min(18, max(0, defaults.double(forKey: "spacing")))

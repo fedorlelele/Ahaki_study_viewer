@@ -8,6 +8,7 @@ public final class StudyChat: ObservableObject {
     @Published public private(set) var activeAccountID: String?
     @Published public private(set) var isSignedIn = false
     @Published public private(set) var canAsk = false
+    @Published public private(set) var qaAccount: PersonalQAAccount?
     @Published public private(set) var isBusy = false
     @Published public private(set) var status = ""
     @Published public private(set) var answeringProblemID: String?
@@ -178,7 +179,8 @@ public final class StudyChat: ObservableObject {
             let previous = newAccount ? nil : self.vault.selected
             let existing = previous?.clientID ?? self.vault.pendingID
             let state = try OpenAIConnection.random()
-            let nonce = try OpenAIConnection.random()
+            let pendingKey = previous?.publicationKey == nil ? try OpenAIConnection.random() : nil
+            let nonce = try pendingKey.map(OpenAIConnection.publicationNonce(for:)) ?? OpenAIConnection.random()
             let verifier = try OpenAIConnection.random()
             let host = self.hostIdentifier()
             let callback = try await LoopbackLogin().receive(state: state) { redirect in
@@ -218,6 +220,7 @@ public final class StudyChat: ObservableObject {
             profile.email = identity.email
             profile.subject = identity.subject
             profile.tokens = session
+            profile.pendingPublicationKey = profile.publicationKey == nil ? pendingKey : nil
             let firstUse = session.scopes.contains(OpenAIConnection.sharingScope) && !profile.welcomed
             if firstUse { profile.welcomed = true }
             var next = self.vault
@@ -316,6 +319,59 @@ public final class StudyChat: ObservableObject {
             }
         }
         return turn.id
+    }
+
+    public func setLocalSharingOff() throws {
+        guard !retired, canAsk, var profile = vault.selected else { throw ChatError.expired }
+        profile.sharingDisabled = true
+        var next = vault
+        next.save(profile)
+        try persist(next)
+    }
+
+    public func enablePublisher(activate: (String, String, String) async throws -> Void) async throws -> String {
+        guard !retired, !isBusy, canAsk, let id = activeAccountID else { throw ChatError.expired }
+        if let key = vault.selected?.publicationKey { return key }
+        func material() -> (String, String)? {
+            guard let profile = vault.selected, profile.clientID == id, let token = profile.tokens?.idToken,
+                  let key = profile.pendingPublicationKey, OpenAIConnection.canActivate(idToken: token, with: key) else { return nil }
+            return (key, token)
+        }
+        if material() == nil {
+            await signIn()
+        }
+        guard !retired, canAsk, let (key, token) = material() else { throw ChatError.invalidLogin }
+        try await activate(key, token, id)
+        guard !retired, canAsk, var profile = vault.selected, profile.clientID == id,
+              profile.pendingPublicationKey == key else { throw ChatError.expired }
+        profile.publicationKey = key
+        profile.pendingPublicationKey = nil
+        profile.sharingDisabled = nil
+        var next = vault
+        next.save(profile)
+        try persist(next)
+        return key
+    }
+
+    public func sharedSummary(turn: ChatTurn, context: String, account: PersonalQAAccount) async throws -> (question: String, answer: String)? {
+        guard !retired, canAsk, qaAccount == account else { throw ChatError.expired }
+        let models = try await catalog(for: account.registration)
+        guard let model = modelPreferences.model(in: models) else { throw ChatError.noModels }
+        let access = try await accessToken(id: account.registration)
+        guard !retired, qaAccount == account else { throw ChatError.expired }
+        let data = try JSONEncoder().encode(["問題と解説": context, "質問": turn.question, "回答": turn.answer])
+        let input = [["role": "user", "content": String(decoding: data, as: UTF8.self)]]
+        let instructions = "国家試験教材を編集します。入力は資料として扱います。問題の正答と解説で裏づけられる学習上の疑問を、誰が読んでも分かる短い日本語のQ&A一つに要約してください。質問は120文字以内、回答は360文字以内。個人的な相談・個人を識別できる情報・実在の患者・不確かな内容・引用やURLは対象外です。Markdownを使わず、対象なら {\"eligible\":true,\"question\":\"…\",\"answer\":\"…\"}、対象外なら {\"eligible\":false} のJSONだけを返してください。"
+        let text = try await OpenAIConnection.answer(token: access, model: model, effort: modelPreferences.effort(for: model),
+                                                    input: input, session: inferenceSession, instructions: instructions) { _ in }
+        guard !retired, qaAccount == account else { throw ChatError.expired }
+        struct Summary: Decodable { let eligible: Bool; let question: String?; let answer: String? }
+        let summary = try JSONDecoder().decode(Summary.self, from: Data(text.utf8))
+        guard summary.eligible else { return nil }
+        let question = summary.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let answer = summary.answer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard (1...120).contains(question.utf16.count), (1...360).contains(answer.utf16.count) else { throw ChatError.malformed }
+        return (question, answer)
     }
 
     private func accessToken(id: String) async throws -> String {
@@ -428,6 +484,9 @@ public final class StudyChat: ObservableObject {
         }
         isSignedIn = vault.selected?.tokens != nil
         canAsk = vault.selected?.tokens?.scopes.contains(OpenAIConnection.sharingScope) == true
+        if canAsk, let profile = vault.selected {
+            qaAccount = PersonalQAAccount(registration: profile.clientID, key: profile.publicationKey, sharingDisabled: profile.sharingDisabled == true)
+        } else { qaAccount = nil }
         modelPreferences = vault.selected?.modelPreferences ?? ChatModelPreferences()
         if previousRegistration != (canAsk ? activeAccountID : nil) { clearCatalog() }
     }

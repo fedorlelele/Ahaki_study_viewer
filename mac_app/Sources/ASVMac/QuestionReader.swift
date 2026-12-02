@@ -24,8 +24,10 @@ struct QuestionReader: View {
                 Text(context).textSelection(.enabled)
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                    .studyBoundary(radius: 8)
             }
             Text(problem.stem).font(settings.font(5, bold: true)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).studyBoundary(inset: 10)
                 .accessibilityAddTraits(.isHeader).accessibilityFocused(headingFocused)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(Array(problem.choices.enumerated()), id: \.offset) { index, text in
@@ -40,6 +42,7 @@ struct QuestionReader: View {
                     } else {
                         choiceRow(number, text)
                             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                            .studyBoundary(radius: 8)
                             .accessibilityElement(children: .combine)
                     }
                 }
@@ -60,11 +63,10 @@ struct QuestionReader: View {
                         Text(problem.explanation).textSelection(.enabled)
                     }
                     Button("もう一度解く", action: retry)
-                }
+                }.frame(maxWidth: .infinity, alignment: .leading).studyBoundary(inset: 10)
             }
             Divider()
-            PublicStudyQA(serial: problem.id, collection: .beginner)
-            PublicStudyQA(serial: problem.id, collection: .community)
+            PublicStudyQA(serial: problem.id)
             Button(action: ask) { Label("この問題について質問", systemImage: "bubble.left.and.bubble.right") }
                 .font(settings.font(-3))
         }.font(settings.font()).lineSpacing(settings.spacing)

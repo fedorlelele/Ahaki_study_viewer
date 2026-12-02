@@ -115,12 +115,13 @@ extension StudyWebService {
                      refresh: reply.refresh_token, expires: Date().addingTimeInterval(reply.expires_in))
     }
 
-    public func desktopAI<T: Decodable>(_ path: String, token: String? = nil, query: [URLQueryItem] = [],
+    public func desktopAI<T: Decodable>(_ path: String, token: String? = nil, publicationKey: String? = nil, query: [URLQueryItem] = [],
                                         method: String = "GET", body: [String: Any]? = nil, as: T.Type) async throws -> T {
         var req = try request(aiWorker.appendingPathComponent(path), query: query)
         req.timeoutInterval = 150
         req.httpMethod = method
         if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        if let publicationKey { req.setValue(publicationKey, forHTTPHeaderField: "X-ASV-Personal-Key") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)

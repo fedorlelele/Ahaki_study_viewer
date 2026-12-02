@@ -25,6 +25,7 @@ import SwiftUI
                 .sheet(item: $school.setupSource) { source in
                     SharingSetup(source: source, school: school, settings: settings)
                 }
+                .environment(\.strongStudyBorders, settings.strongBorders)
                 .frame(minWidth: 680, minHeight: 440)
         }
         .defaultSize(width: 1080, height: 740)
@@ -37,6 +38,7 @@ import SwiftUI
         }
         Settings {
             PreferencesView().environmentObject(study).environmentObject(settings).environmentObject(personal.chat).environmentObject(school).environmentObject(speech)
+                .environment(\.strongStudyBorders, settings.strongBorders)
         }
     }
 }

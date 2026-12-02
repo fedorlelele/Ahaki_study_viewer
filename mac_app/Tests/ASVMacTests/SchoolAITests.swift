@@ -6,6 +6,9 @@ import XCTest
 
 private actor SchoolWorkerFixture {
     var candidates: [String] = []
+    var externalUploads = 0
+    var externalActivations = 0
+    var schoolConsent = false
     var mode: String?
     var personalMode: String?
     var personalRevision: UUID?
@@ -35,6 +38,8 @@ private actor SchoolWorkerFixture {
          "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
     }
 
+    func legacySchoolMode(_ choice: String) { mode = choice; schoolConsent = false }
+
     func setPersonalMode(_ mode: String) {
         if personalMode != mode { personalRevision = UUID() }
         personalMode = mode
@@ -42,7 +47,7 @@ private actor SchoolWorkerFixture {
 
     var settings: [String: Any] {
         if legacy { return ["mode": mode as Any] }
-        var fields: [String: Any] = ["mode": mode as Any, "personal_mode": personalMode as Any,
+        var fields: [String: Any] = ["school_auto_consent": schoolConsent, "mode": mode as Any, "personal_mode": personalMode as Any,
                                      "personal_revision": personalRevision?.uuidString.lowercased() as Any]
         if supportsWeb {
             fields["school_web"] = schoolWeb as Any
@@ -54,6 +59,7 @@ private actor SchoolWorkerFixture {
     var approvalCount = 0
     var decisionStatus = "published"
     func simulateDecision(_ status: String) { decisionStatus = status }
+    var publicPersonalKey: String?
     var publicBearer: String?
     var denyPublicBearer = false
     func disableMember() { denyPublicBearer = true }
@@ -90,6 +96,42 @@ private actor SchoolWorkerFixture {
                 XCTAssertEqual(body?["password"] as? String, "example")
                 payload = authReply()
             }
+        case "/desktop-ai/personal/activate":
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-ASV-Personal-Key"))
+            XCTAssertEqual(Set(body?.keys.map { $0 } ?? []), ["id_token", "client_id"])
+            XCTAssertEqual(body?["client_id"] as? String, "personal-fixture")
+            externalActivations += 1
+            payload = ["ok": true]
+        case "/desktop-ai/personal/session", "/desktop-ai/personal/settings":
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-ASV-Personal-Key"))
+            if url.path.hasSuffix("/settings") {
+                setPersonalMode(try XCTUnwrap(body?["personal_mode"] as? String))
+                let web = try XCTUnwrap(body?["web_share"] as? Bool)
+                if web != personalWeb { personalWeb = web; personalRevision = UUID() }
+            }
+            payload = ["personal_mode": personalMode as Any, "personal_web": personalWeb as Any,
+                       "personal_revision": personalRevision?.uuidString as Any]
+        case "/desktop-ai/personal/candidate":
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-ASV-Personal-Key"))
+            XCTAssertNil(body?["prompt"])
+            XCTAssertNil(body?["context"])
+            XCTAssertEqual(body?["question"] as? String, "学習用の疑問")
+            XCTAssertEqual(body?["answer"] as? String, "学習用の回答")
+            XCTAssertEqual(body?["personal_revision"] as? String, personalRevision?.uuidString.lowercased())
+            externalUploads += 1
+            var submitted = item
+            submitted["web_share_revision"] = body?["web_share_revision"] as? String
+            payload = ["status": personalMode == "auto" ? "published" : "pending", "item": submitted]
+        case "/desktop-ai/personal/decision":
+            if body?["id"] as? String == "school-owned" {
+                return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+            }
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "X-ASV-Personal-Key"))
+            payload = ["status": body?["action"] as? String == "approve" ? "published" : "none"]
         case "/desktop-ai/session":
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer student-token")
             var profile = settings.merging(["user_id": "student", "email": "student@st.spec.ed.jp", "eligible": eligible,
@@ -106,7 +148,12 @@ private actor SchoolWorkerFixture {
             XCTAssertEqual(history.last?["role"], "user")
             XCTAssertNil(body?["model"])
             XCTAssertNil(body?["effort"])
-            payload = ["answer": "学校の回答", "receipt": "receipt"]
+            XCTAssertTrue(schoolConsent)
+            XCTAssertEqual(body?["school_auto_consent"] as? Bool, true)
+            candidates.append("school")
+            var published = item
+            published["web_share_revision"] = body?["web_share_revision"] as? String
+            payload = ["answer": "学校の回答", "receipt": "receipt", "candidate": ["status": "published", "item": published]]
         case "/desktop-ai/settings":
             if !supportsWeb { XCTAssertNil(body?["web_share"]) }
             let webShare = body?["web_share"] as? Bool
@@ -118,6 +165,7 @@ private actor SchoolWorkerFixture {
             } else {
                 let next = try XCTUnwrap(body?["mode"] as? String)
                 if next != mode || (webShare != nil && webShare != schoolWeb) { schoolRevision = UUID() }
+                schoolConsent = try XCTUnwrap(body?["school_auto_consent"] as? Bool)
                 mode = next
                 if let webShare { schoolWeb = webShare }
             }
@@ -137,10 +185,11 @@ private actor SchoolWorkerFixture {
             payload = ["status": (source == "school" ? mode : personalMode) == "auto" ? "published" : "pending", "item": candidate]
         case "/desktop-ai/decision":
             decisionWeb.append(body?["web_share_revision"] as? String)
-            XCTAssertEqual(body?["id"] as? String, "Q1")
+            XCTAssertTrue(["Q1", "school-owned"].contains(body?["id"] as? String ?? ""))
             if body?["action"] as? String == "approve" { approvalCount += 1 }
             payload = ["status": decisionStatus]
         case "/desktop-ai/qa":
+            publicPersonalKey = request.value(forHTTPHeaderField: "X-ASV-Personal-Key")
             publicBearer = request.value(forHTTPHeaderField: "Authorization")
             if denyPublicBearer, publicBearer != nil {
                 return (Data("{}".utf8), HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil)!)
@@ -248,6 +297,7 @@ private actor SchoolWorkerFixture {
         XCTAssertEqual(persisted, "school")
         XCTAssertNil(school.profile?.settings.school)
         await worker.configureAccount("personal")
+        await school.saveMode(.auto, for: .school)
         school.setDraft("質問", "A01-001")
         school.send("A01-001", context: "問題")
         for _ in 0..<300 where school.answeringProblem != nil { try? await Task.sleep(for: .milliseconds(5)) }
@@ -270,7 +320,8 @@ private actor SchoolWorkerFixture {
         school.setDraft("どうして？", serial)
         school.send(serial, context: "本文")
         for _ in 0..<300 where school.answeringProblem != nil { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertEqual(school.turns(serial).last?.answer, "学校の回答")
+        XCTAssertTrue(school.turns(serial).isEmpty)
+        XCTAssertEqual(school.draft(serial), "どうして？")
         let initialSources = await worker.candidates
         XCTAssertEqual(initialSources, [])
         await school.saveMode(.auto, for: .school)
@@ -293,52 +344,41 @@ private actor SchoolWorkerFixture {
         return turn
     }
 
-    func testWebOptInPreservesExistingModeAndAppliesOnlyToNewQuestionsOfTheSelectedSource() async throws {
+    func testSchoolConsentIsRenewedForLegacyAutoAndWebOptInAppliesToSubsequentQuestionsOnly() async throws {
         let (school, worker) = setup()
-        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
-        await school.saveMode(.review, for: .school)
-        await school.saveMode(.review, for: .personal)
-        XCTAssertEqual(school.profile?.settings.supportsWeb, false)
         await worker.enableWeb()
-        await school.reloadProfile()
-        XCTAssertEqual(school.profile?.settings.school, .review)
-        XCTAssertNil(school.profile?.settings.webShare(.school))
+        await worker.legacySchoolMode("auto")
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        XCTAssertFalse(school.schoolReady)
         XCTAssertEqual(school.setupSource, .school)
-
-        func askSchool() async throws -> StudyQA {
+        school.setDraft("問題について", "A01-001")
+        school.send("A01-001", context: "本文")
+        XCTAssertTrue(school.turns("A01-001").isEmpty)
+        let rejected = await school.saveMode(.review, for: .school)
+        XCTAssertFalse(rejected)
+        for web in [false, true] {
+            let saved = await school.saveMode(.auto, for: .school, webShare: web)
+            XCTAssertTrue(saved)
             school.setDraft("問題について", "A01-001")
             school.send("A01-001", context: "本文")
+            for _ in 0..<300 where school.answeringProblem != nil { try await Task.sleep(for: .milliseconds(5)) }
             let id = try XCTUnwrap(school.turns("A01-001").last?.id)
-            for _ in 0..<300 {
-                if case .pending(let item) = school.sharing[id] { return item }
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            XCTFail("学校の質問に対応する承認待ち候補がありません。")
-            throw URLError(.timedOut)
+            guard case .published(let item) = school.sharing[id] else { return XCTFail("回答と一緒に登録結果を表示") }
+            XCTAssertEqual(item.web_share_revision != nil, web)
         }
-        let beforeConsent = try await askSchool()
-        await school.saveMode(.review, for: .school, webShare: true)
-        let revision = try XCTUnwrap(school.profile?.settings.webRevision(.school))
-        XCTAssertNil(school.profile?.settings.webRevision(.personal))
-        let afterConsent = try await askSchool()
-        XCTAssertNil(beforeConsent.web_share_revision)
-        XCTAssertEqual(afterConsent.web_share_revision, revision)
-
-        _ = try await school.decide(beforeConsent, action: "approve")
-        _ = try await school.decide(afterConsent, action: "approve")
-        _ = try await school.decide(afterConsent, action: "withdraw")
-        let chats = await worker.chatWeb, candidates = await worker.candidateWeb, decisions = await worker.decisionWeb
-        let expected = revision.uuidString.lowercased()
-        XCTAssertEqual(chats, [nil, expected])
-        XCTAssertEqual(candidates, [nil, expected])
-        XCTAssertEqual(decisions, [nil, expected, nil])
+        let chats = await worker.chatWeb, candidates = await worker.candidateWeb
+        XCTAssertEqual(chats, [nil, school.profile?.settings.webRevision(.school)?.uuidString.lowercased()])
+        XCTAssertTrue(candidates.isEmpty, "回答後の候補生成が二重にならない")
+        let stopped = await school.saveMode(.off, for: .school, webShare: false)
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(school.schoolReady)
     }
 
     func testPersonalWebConsentIsCapturedAtSendAndIsIndependentOfSchool() async throws {
         let (school, worker) = setup()
         await worker.enableWeb()
         await school.signIn(email: "student@st.spec.ed.jp", password: "example")
-        await school.saveMode(.review, for: .school, webShare: false)
+        await school.saveMode(.auto, for: .school, webShare: false)
         await school.saveMode(.review, for: .personal, webShare: false)
         let earlier = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
         await school.saveMode(.review, for: .personal, webShare: true)
@@ -424,7 +464,8 @@ private actor SchoolWorkerFixture {
         XCTAssertEqual(school.profile?.settings.supportsPersonal, false)
         XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
         let original = await worker.mode
-        XCTAssertEqual(original, "review")
+        XCTAssertNil(original)
+        XCTAssertFalse(school.schoolReady)
     }
 
     func testApprovalAnnouncementReflectsPublicationOnServer() async throws {
@@ -476,6 +517,85 @@ private actor SchoolWorkerFixture {
         XCTAssertFalse(scope.chat === student)
         XCTAssertTrue(scope.chat.canAsk)
         XCTAssertTrue(scope.chat.draft(for: "A01-001").isEmpty)
+    }
+
+    func testChatGPTUserWithoutSchoolCanUseAllSharingModesAndUploadsOnlyAShortSummary() async throws {
+        let (school, worker) = setup()
+        let key = try OpenAIConnection.random()
+        let claims: [String: Any] = ["nonce": OpenAIConnection.publicationNonce(for: key),
+                                     "exp": Date().timeIntervalSince1970 + 3600]
+        let idToken = "fixture." + (try JSONSerialization.data(withJSONObject: claims)).base64URL + ".fixture"
+        var entry = ChatProfile(clientID: "personal-fixture")
+        entry.tokens = OAuthTokens(access: "personal-test", refresh: nil, idToken: idToken,
+                                   scopes: [OpenAIConnection.sharingScope], expires: .distantFuture)
+        entry.pendingPublicationKey = key
+        var vault = ChatVault(profiles: [entry], activeID: entry.clientID)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChatFixtureTransport.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let scope = PersonalChatScope(school: school) { _ in
+            StudyChat(loadVault: { vault }, saveVault: { vault = $0 }, inferenceSession: session)
+        }
+        XCTAssertTrue(scope.chat.canAsk)
+        XCTAssertNil(school.currentAccount)
+        let off = await school.saveMode(.off, for: .personal, webShare: false)
+        XCTAssertTrue(off)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "問題"))
+        let beforeSharing = await worker.externalActivations
+        XCTAssertEqual(beforeSharing, 0)
+        let reviewing = await school.saveMode(.review, for: .personal, webShare: true)
+        XCTAssertTrue(reviewing, school.status)
+        let turn = completedTurn()
+        try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "問題"))(turn)
+        for _ in 0..<300 {
+            if case .pending = school.sharing[turn.id] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard case .pending(let item) = school.sharing[turn.id] else { return XCTFail("候補を承認前に確認") }
+        XCTAssertNotNil(item.web_share_revision)
+        let published = try await school.decide(item, action: "approve", turn: turn.id)
+        XCTAssertEqual(published, .published)
+        let withdrawn = try await school.decide(item, action: "withdraw", turn: turn.id)
+        XCTAssertEqual(withdrawn, .none)
+        let automatic = await school.saveMode(.auto, for: .personal, webShare: false)
+        XCTAssertTrue(automatic)
+        let next = completedTurn()
+        try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "問題"))(next)
+        for _ in 0..<300 {
+            if case .published = school.sharing[next.id] { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard case .published(let newItem) = school.sharing[next.id] else { return XCTFail("候補を自動公開") }
+        XCTAssertNil(newItem.web_share_revision)
+        let uploads = await worker.externalUploads, activations = await worker.externalActivations
+        XCTAssertEqual(uploads, 2)
+        XCTAssertEqual(activations, 1)
+        XCTAssertTrue(scope.chat.canAsk)
+    }
+
+    func testFormerStudentRetainsWithdrawalWhileUsingPersonalChatGPT() async throws {
+        let (school, worker) = setup()
+        await worker.configureAccount("personal", eligible: false)
+        let key = try OpenAIConnection.random()
+        var profile = ChatProfile(clientID: "personal-fixture")
+        profile.publicationKey = key
+        profile.tokens = .init(access: "fixture", refresh: nil, idToken: nil,
+                               scopes: [OpenAIConnection.sharingScope], expires: .distantFuture)
+        let vault = ChatVault(profiles: [profile], activeID: profile.clientID)
+        let scope = PersonalChatScope(school: school) { _ in
+            StudyChat(loadVault: { vault }, saveVault: { _ in }, inferenceSession: .shared)
+        }
+        await school.signIn(email: "former@example.invalid", password: "example")
+        _ = try await school.publicQA("A01-001", collection: .community)
+        let bearer = await worker.publicBearer, personalKey = await worker.publicPersonalKey
+        XCTAssertEqual(bearer, "Bearer student-token")
+        XCTAssertEqual(personalKey, key)
+        await worker.simulateDecision("none")
+        let item = StudyQA(id: "school-owned", question: "Q", answer: "A", source: "shared", mine: true, can_withdraw: true)
+        let result = try await school.decide(item, action: "withdraw")
+        XCTAssertEqual(result, .none)
+        XCTAssertTrue(scope.chat.canAsk)
     }
 
     func testMemberWithDisabledSessionCanReadPublicQA() async throws {

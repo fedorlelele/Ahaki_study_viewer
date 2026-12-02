@@ -31,6 +31,18 @@ enum OpenAIConnection {
         return Data(bytes).base64URL
     }
 
+    static func publicationNonce(for key: String) -> String {
+        Data(SHA256.hash(data: Data(("ASV desktop Q&A v1:" + key).utf8))).base64URL
+    }
+
+    static func canActivate(idToken: String, with key: String) -> Bool {
+        let parts = idToken.split(separator: ".")
+        guard parts.count == 3, let data = Data(base64URL: String(parts[1])),
+              let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let expiry = claims["exp"] as? TimeInterval, expiry > Date.now.timeIntervalSince1970 + 5 else { return false }
+        return claims["nonce"] as? String == publicationNonce(for: key)
+    }
+
     static func authorizationURL(client: String?, host: String, redirect: URL, state: String, nonce: String,
                                  verifier: String, hint: String?, consent: Bool) throws -> URL {
         var fields = [
@@ -121,7 +133,7 @@ enum OpenAIConnection {
         return try ChatModel.catalog(from: body)
     }
 
-    static func answerRequest(token: String, model: ChatModel, effort: String?, input: [[String: String]]) throws -> URLRequest {
+    static func answerRequest(token: String, model: ChatModel, effort: String?, input: [[String: String]], instructions: String? = nil) throws -> URLRequest {
         var request = URLRequest(url: URL(string: resource + "/responses")!)
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -129,7 +141,7 @@ enum OpenAIConnection {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         var body: [String: Any] = [
             "model": model.id, "input": input,
-            "instructions": "あん摩マッサージ指圧師、はり師、きゅう師の国家試験の学習を助ける講師として、日本語で質問に答えてください。問題文・選択肢と解答の根拠を確認し、読み上げで理解しやすい簡潔な文章で説明してください。",
+            "instructions": instructions ?? "あん摩マッサージ指圧師、はり師、きゅう師の国家試験の学習を助ける講師として、日本語で質問に答えてください。問題文・選択肢と解答の根拠を確認し、読み上げで理解しやすい簡潔な文章で説明してください。",
             "store": false, "stream": true
         ]
         if let effort, model.supportedEfforts.contains(effort) {
@@ -139,9 +151,9 @@ enum OpenAIConnection {
         return request
     }
 
-    static func answer(token: String, model: ChatModel, effort: String?, input: [[String: String]], session: URLSession,
+    static func answer(token: String, model: ChatModel, effort: String?, input: [[String: String]], session: URLSession, instructions: String? = nil,
                        onPartial: @MainActor (String) -> Void) async throws -> String {
-        let request = try answerRequest(token: token, model: model, effort: effort, input: input)
+        let request = try answerRequest(token: token, model: model, effort: effort, input: input, instructions: instructions)
         let (bytes, response) = try await session.bytes(for: request)
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ChatError.malformed }
         guard (200..<300).contains(status) else {

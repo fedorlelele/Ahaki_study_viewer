@@ -68,7 +68,7 @@ struct StudyChatSidebar: View {
     @State private var showKeyboardHelp = false
 
     private var providerTitle: String { school.useSchool ? "学校のAI" : "個人のChatGPT" }
-    private var canSend: Bool { school.useSchool ? school.eligible : chat.canAsk }
+    private var canSend: Bool { school.useSchool ? school.schoolReady : chat.canAsk }
     private var busy: Bool { chat.isBusy || school.answeringProblem != nil || school.changingAccount || school.changingProvider }
     private var answeringID: String? { school.useSchool ? school.answeringProblem : chat.answeringProblemID }
     private var context: String { problem.questionText + "\n正答 " + problem.solutionText }
@@ -115,7 +115,7 @@ struct StudyChatSidebar: View {
             if school.eligible || (school.currentAccount != nil && school.profile == nil) {
                 QuestionProviderPicker().padding(.horizontal, 12).padding(.vertical, 5)
             }
-            transcript
+            transcript.studyBoundary(radius: 0)
             Divider()
             composer
         }
@@ -146,7 +146,9 @@ struct StudyChatSidebar: View {
                     VStack(alignment: .leading, spacing: 16) {
                         if !canSend {
                             if school.useSchool {
-                                SchoolAccountControls()
+                                if school.eligible {
+                                    Button("学校のAIの自動登録の利用条件を確認") { school.setupSource = .school }
+                                } else { SchoolAccountControls() }
                             } else {
                                 if school.currentAccount == nil {
                                     Button("学校アカウントでログイン") { showAccount = true }
@@ -203,7 +205,8 @@ struct StudyChatSidebar: View {
                          send: submit, close: close)
                 .frame(height: min(88, settings.size * 2.5 + settings.spacing))
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.secondary).allowsHitTesting(false))
+                .studyBoundary(radius: 7)
                 .overlay(alignment: .topLeading) {
                     if draft.wrappedValue.isEmpty {
                         Text("質問を入力").font(settings.font()).foregroundStyle(.secondary)
@@ -249,6 +252,7 @@ struct StudyChatSidebar: View {
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+            .studyBoundary(radius: 9)
             HStack {
                 Text(providerTitle).font(settings.font(-4, bold: true)).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -285,6 +289,11 @@ struct StudyChatSidebar: View {
 
     private func submit() {
         guard !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if school.useSchool, school.eligible, !school.schoolReady {
+            school.setupSource = .school
+            announce("学校のAIを使うには、Q&Aの自動登録への同意が必要です。")
+            return
+        }
         if !canSend { announce("選んだAIにログインしてから送信してください。"); return }
         guard !busy else { return }
         stopReading()

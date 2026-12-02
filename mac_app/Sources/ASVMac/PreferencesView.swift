@@ -13,6 +13,7 @@ struct PreferencesView: View {
                 Picker("外観", selection: $settings.appearance) {
                     ForEach(AppearanceMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
+                Toggle("枠線を強調", isOn: $settings.strongBorders)
                 Picker("フォント", selection: $settings.family) {
                     ForEach(ReadingFont.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -21,6 +22,7 @@ struct PreferencesView: View {
                 Section("表示見本") {
                     Text("問題を読んで、選択肢から答えを選びます。\n回答すると、正答と解説が表示されます。")
                         .font(settings.font()).lineSpacing(settings.spacing).fixedSize(horizontal: false, vertical: true)
+                        .studyBoundary(inset: 8)
                 }
             }.formStyle(.grouped).tabItem { Label("表示", systemImage: "textformat.size") }
             Form {
@@ -99,7 +101,7 @@ private struct ShortcutEditor: View {
             Picker("修飾キー", selection: $modifier) {
                 ForEach(ChordModifier.allCases, id: \.self) { Text($0.spoken).tag($0) }
             }
-            TextField("キー（英数字・角括弧・＋・−の1文字）", text: $key)
+            TextField("キー（英数字・角括弧・＋・−の1文字）", text: $key).studyBoundary()
             if let error { Text(error).foregroundStyle(.primary) }
             HStack {
                 Spacer()
