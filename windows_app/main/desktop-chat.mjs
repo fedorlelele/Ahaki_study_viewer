@@ -322,9 +322,14 @@ export function createDesktopChat(options) {
         const path = '/qa?serial=' + encodeURIComponent(required(payload.problemId)) + '&collection=' + collection
         let data
         const guest = guestConnection()
-        if (collection === 'community' && (usesSchoolAccount() || guest?.activated)) {
-          try { data = guest?.activated ? await guestRequest(path, guest.key) : await school.request(path) }
-          catch { /* Public reading also works without a session. */ }
+        if (collection === 'community') {
+          if (scope() && profile) {
+            try { data = await school.request(path,{personalKey:guest?.activated ? guest.key : undefined}) }
+            catch { /* A personal Q&A connection may still be valid. */ }
+          }
+          if (!data && guest?.activated) {
+            try { data = await guestRequest(path,guest.key) } catch { /* Reading is also public. */ }
+          }
         }
         data ??= await school.request(path, {authenticated:false})
         // Earlier Workers return both collections even when given a collection filter.
@@ -334,8 +339,17 @@ export function createDesktopChat(options) {
       case 'withdrawQA': {
         const guest = guestConnection(), body = {id:required(payload.id),action:'withdraw'}
         const current = generation
-        if (guest?.activated) await guestRequest('/personal/decision',guest.key,body)
-        else { requireSchool(); await school.request('/decision',{body}) }
+        if (guest?.activated) {
+          try { await guestRequest('/personal/decision',guest.key,body) }
+          catch (error) {
+            // Their original ASV account can still own posts after school eligibility ends.
+            if (error.status !== 404 || !scope()) throw error
+            await school.request('/decision',{body})
+          }
+        } else {
+          if (!scope()) throw new Error('このQ&Aを登録したアカウントでログインしてください。')
+          await school.request('/decision',{body})
+        }
         if (current !== generation) break
         const history = schoolRoute() ? thread(payload.problemId) : await personal.handle('history',payload)
         for (const [id, entry] of annotations) if (entry.item?.id === payload.id) {

@@ -27,7 +27,10 @@ function fixture(initialMode = null, {legacy = false, eligible = true, preferred
           personalMode = options.body.personal_mode; personalWeb = options.body.web_share; revision = randomUUID()
         }
         if (['/personal/settings','/personal/session'].includes(path)) return {personal_mode:personalMode, personal_web:personalWeb, personal_revision:revision}
-        if (path === '/personal/decision') return {status:options.body.action === 'approve' ? 'published' : 'none'}
+        if (path === '/personal/decision') {
+          if (options.body.id === 'old-public') throw Object.assign(new Error('対象のQ&Aが見つかりません。'),{status:404})
+          return {status:options.body.action === 'approve' ? 'published' : 'none'}
+        }
         if (path === '/personal/candidate') return {status:personalMode === 'auto' ? 'published' : 'pending',item:{id:randomUUID(),question:options.body.question,answer:options.body.answer,web_share:!!options.body.web_share_revision,web_share_revision:options.body.web_share_revision}}
       }
       if (path === '/provider') {
@@ -222,6 +225,23 @@ test('ChatGPTのみで三種類を選べ、候補の短文だけを本人の鍵�
     assert.equal(calls.filter(c=>c.path==='/personal/activate').length,1)
     assert.ok(!calls.some(c=>c.authenticated || c.path==='/candidate' || JSON.stringify(c.body ?? {}).includes('私的な質問')))
   }
+})
+
+test('学校の利用資格が終わっても元のASVアカウントで旧投稿を取り下げられる',async () => {
+  const {service,login,calls} = fixture(null,{eligible:false})
+  await login(); await service.handle('signIn')
+  const list = () => service.handle('publicQA',{collection:'community',problemId:'A01-001'})
+  const withdraw = () => service.handle('withdrawQA',{id:'old-public',problemId:'A01-001'})
+  await list()
+  assert.notEqual(calls.at(-1).authenticated,false)
+  await withdraw()
+  assert.equal(calls.at(-1).path,'/decision')
+  await service.handle('schoolSettings',{source:'personal',mode:'review',webShare:false})
+  await list()
+  assert.notEqual(calls.at(-1).authenticated,false)
+  assert.equal(calls.at(-1).personalKey,'ASV-key')
+  await withdraw()
+  assert.deepEqual(calls.slice(-2).map(c=>c.path),['/personal/decision','/decision'])
 })
 
 test('学校APIのセッションを更新して並行リクエストに使い、読み取り専用の匿名要求に資格情報を付けない',async () => {
