@@ -7,7 +7,7 @@
   overflow-wrap: anywhere;
   background: var(--paper);
   color: var(--ink);
-  border-inline-start: 1px solid var(--line);
+  border-inline-start: var(--border-width) solid var(--line);
 }
 #chat-panel[hidden], #chat-panel [hidden] { display: none !important; }
 #chat-panel > * { min-width: 0; }
@@ -21,13 +21,13 @@
 .chat-head h2 { margin: 0; font-size: 1.13em; }
 #chat-question-id { margin: .12em 0 0; color: var(--muted); font-size: .90em; }
 #chat-close { flex: none; }
-.chat-session { display: flex; align-items: baseline; flex-wrap: wrap; gap: .1em .75em; padding-block-start: 0; border-bottom: 1px solid var(--line); }
+.chat-session { display: flex; align-items: baseline; flex-wrap: wrap; gap: .1em .75em; padding-block-start: 0; border-bottom: var(--border-width) solid var(--line); }
 .chat-session #chat-login, .chat-session #chat-welcome, .chat-session details, #chat-state-message { width: 100%; }
 .chat-session p, .chat-composer p { margin: .3em 0; }
 #chat-panel summary { cursor: pointer; font-weight: 650; }
 #chat-account:not([hidden]), #chat-models:not([hidden]) { margin-block: .2em; }
 #chat-models summary { color: var(--accent); }
-#chat-panel details[open] { padding: 0 .4em .4em; border: 1px solid var(--line); border-radius: .35em; }
+#chat-panel details[open] { padding: 0 .4em .4em; border: var(--border-width) solid var(--line); border-radius: .35em; }
 #chat-panel details[open] > summary { margin-inline: -.4em; }
 #chat-panel label { display: block; margin-block: .26em; font-weight: 600; }
 #chat-panel select { display: block; width: 100%; margin-top: .12em; color: var(--ink); background: var(--surface); }
@@ -51,13 +51,13 @@
 .chat-markdown li + li { margin-top: .15em; }
 .chat-markdown blockquote { padding-inline-start: .6em; border-inline-start: .18em solid var(--accent); }
 .chat-markdown code { font-family: Consolas, 'Yu Gothic UI', monospace; background: var(--surface); }
-.chat-markdown pre { padding: .52em; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-markdown pre { padding: .52em; border: var(--border-width) solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-markdown a { color: var(--accent); text-decoration: underline; }
 .chat-table-scroll { margin: .5em 0; overflow: auto; }
 .chat-markdown table { border-collapse: collapse; }
-.chat-markdown td, .chat-markdown th { text-align: start; padding: .23em .42em; border: 1px solid var(--line); }
+.chat-markdown td, .chat-markdown th { text-align: start; padding: .23em .42em; border: var(--border-width) solid var(--line); }
 .chat-markdown th { background: var(--surface); }
-.chat-composer { border-top: 1px solid var(--line); background: var(--paper); font-size: max(16px, .84rem); line-height: calc(1.3em + var(--gap-line)); }
+.chat-composer { border-top: var(--border-width) solid var(--line); background: var(--paper); font-size: max(16px, .84rem); line-height: calc(1.3em + var(--gap-line)); }
 #chat-panel textarea { width: 100%; box-sizing: border-box; font-size: 1rem; padding: .18em .45em; line-height: calc(1.25em + var(--gap-line)); min-height: 2.6em; resize: vertical; }
 .chat-submit-row { justify-content: space-between; }
 #chat-prompt-help { font-size: .84em; }
@@ -72,6 +72,9 @@
 .chat-sharing { margin-block-start: .45em; }
 #chat-panel .reading-text { padding: .2em 0; min-height: 1lh; resize: none; font-size: inherit; }
 .public-qa { margin-block: 1em; }
-.public-qa article { border-block-start: 1px solid var(--line); padding-block: .45em; }
+.public-qa article { border-block-start: var(--border-width) solid var(--line); padding-block: .45em; }
 .public-qa h3 { margin-block: .2em; }
-.public-qa textarea + textarea, .chat-sharing textarea + textarea { margin-block: .3em .6em; }
+.qa-field, #chat-panel .qa-field { display: block; margin-block: .4em; font-weight: normal; }
+.qa-field > strong { display: block; margin-bottom: .15em; font-weight: 700; }
+.qa-field + .qa-field { padding-top: .45em; border-top: var(--border-width) solid var(--line); }
+.qa-field + .qa-field > strong { color: var(--accent); }

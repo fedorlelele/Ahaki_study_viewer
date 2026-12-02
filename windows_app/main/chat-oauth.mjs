@@ -21,7 +21,7 @@ export function authorizationRequest({clientId, host, redirect, state, nonce, ve
 
 export function browserLogin(options, openExternal, signal) {
   const random = () => randomBytes(32).toString('base64url')
-  const state = random(), nonce = random(), verifier = random()
+  const state = random(), nonce = options.sharingNonce || random(), verifier = random()
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
     let redirect, done = false

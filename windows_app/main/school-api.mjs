@@ -87,10 +87,11 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     }
     return renewal
   }
-  async function request(path, {body, authenticated = true, signal} = {}) {
+  async function request(path, {body, authenticated = true, personalKey, signal} = {}) {
     const headers = {Accept:'application/json'}
     const scope = lifetime.signal
     if (authenticated) headers.Authorization = 'Bearer ' + await token()
+    if (personalKey) headers['X-ASV-Personal-Key'] = personalKey
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     const signals = [AbortSignal.timeout(path === '/chat' || path === '/candidate' ? 300000 : 30000)]
     if (authenticated) signals.push(scope)

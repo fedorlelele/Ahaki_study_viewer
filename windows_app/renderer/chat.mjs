@@ -146,7 +146,7 @@ export function mountChat(window, panel, api) {
     get('usage').setAttribute('aria-label', 'ChatGPTのプラン利用状況を確認')
     get('usage').title = 'ChatGPTの利用状況を確認'
     get('cancel-login').hidden = next.school?.busy || !next.busy || !!next.answeringProblemId
-    get('state-message').textContent = next.status || ''
+    get('state-message').textContent = isSchool && next.school?.eligible && !next.canAsk ? '設定でQ&Aの自動登録に同意すると学校のAIを利用できます。' : next.status || ''
     get('models').hidden = !next.canAsk || isSchool
     get('school-model').hidden = !isSchool || !next.modelId
     get('school-model').textContent = isSchool && next.modelId
@@ -289,7 +289,7 @@ export function mountChat(window, panel, api) {
   }
 
   async function send() {
-    if (!snapshot.canAsk) { announce(snapshot.provider === 'school' ? '学校アカウントを確認してください。' : '質問するにはChatGPTプランの利用を許可してください。'); return }
+    if (!snapshot.canAsk) { announce(snapshot.provider === 'school' ? '学校アカウントとQ&Aの自動登録への同意を確認してください。' : '質問するにはChatGPTプランの利用を許可してください。'); return }
     if (!question || snapshot.busy || sendingKey !== null || !prompt.value.trim()) return
     const original = prompt.value
     const originalKey = currentKey

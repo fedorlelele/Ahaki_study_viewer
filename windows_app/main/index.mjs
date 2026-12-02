@@ -12,7 +12,7 @@ import {uploadAnswers} from './answer-upload.mjs';
 const page = 'asv://local/renderer/index.html';
 protocol.registerSchemesAsPrivileged([{scheme:'asv',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 const chatActions = new Set(['state','ackWelcome','history','signIn','selectAccount','signOut','models','selectModel','selectEffort','send','cancel','usage',
-  'schoolSendCode','schoolVerifyCode','schoolLogin','schoolLogout','schoolRefresh','schoolSettings','provider','retryPersonalCandidate','decideCandidate','publicQA','withdrawQA']);
+  'schoolSendCode','schoolVerifyCode','schoolLogin','schoolLogout','schoolRefresh','schoolSettings','provider','retrySchoolCandidate','retryPersonalCandidate','decideCandidate','publicQA','withdrawQA']);
 let window, chat, speech;
 
 async function openLink(raw) {

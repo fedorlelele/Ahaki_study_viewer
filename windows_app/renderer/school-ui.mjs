@@ -18,11 +18,21 @@ function readingField(document, label, value) {
   return field
 }
 
+function qaFields(document, item, questionLabel, answerLabel) {
+  return [['質問',questionLabel,item.question],['回答',answerLabel,item.answer]].map(([heading,label,text]) => {
+    const group = document.createElement('label'), title = document.createElement('strong')
+    group.className = 'qa-field'
+    title.textContent = heading
+    group.append(title,readingField(document,label,text))
+    return group
+  })
+}
+
 export function displaySharing(document, area, {turn, state, act}) {
   area.replaceChildren()
   const sharing = turn.sharing, school = state.school
-  if (turn.state !== 'complete' || !school?.eligible) return
-  const mode = state.provider === 'personal' ? school.personalMode : school.mode
+  if (turn.state !== 'complete' || !school) return
+  const mode = state.provider === 'personal' ? school.personalMode : 'auto'
   const enabled = mode === 'auto' || mode === 'review'
   function button(label, action, args) {
     const el = document.createElement('button')
@@ -44,7 +54,7 @@ export function displaySharing(document, area, {turn, state, act}) {
       const details = document.createElement('details')
       const summary = document.createElement('summary')
       summary.textContent = '登録した内容を見る'
-      details.append(summary, readingField(document, '公開した質問', sharing.item.question), readingField(document, '公開した回答', sharing.item.answer))
+      details.append(summary, ...qaFields(document,sharing.item,'公開した質問','公開した回答'))
       area.append(details)
     }
     return
@@ -54,15 +64,15 @@ export function displaySharing(document, area, {turn, state, act}) {
   if (sharing?.status === 'pending' && sharing.item) {
     const audience = sharing.item.web_share === true && sharing.item.web_share_revision ? 'Web版・Mac版・Windows版' : 'Mac版・Windows版'
     message('この内容で登録すると、ログインしていない人を含む' + audience + 'の全利用者が読めます。')
-    area.append(readingField(document, '公開候補の質問',sharing.item.question),readingField(document, '公開候補の回答',sharing.item.answer))
+    area.append(...qaFields(document,sharing.item,'公開候補の質問','公開候補の回答'))
     button('この内容で登録する','decideCandidate',{decision:'approve'})
     button('見送る','decideCandidate',{decision:'dismiss'})
     return
   }
   if (sharing?.status === 'working') { message('みんなのQ&Aの候補を作成しています。'); return }
   if (sharing?.status === 'error') {
-    message(sharing.message)
-    if (state.provider === 'personal') button('Q&A候補の作成を再試行','retryPersonalCandidate',{})
+    message(sharing.message || 'Q&Aの自動登録を完了できませんでした。')
+    button('Q&A候補の作成を再試行',state.provider === 'personal' ? 'retryPersonalCandidate' : 'retrySchoolCandidate',{})
   }
   if (sharing?.status === 'none') {
     if (state.provider === 'personal') message('この回答からの登録はありません。')
@@ -78,28 +88,37 @@ export function mountSchool(window, invoke, receive) {
   const prompted = new Set()
   const errorText = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
   function present(source = provider) {
-    if (!info.eligible || dialog.open || (source === 'personal' && !info.personalSettingsAvailable)) return
+    if (dialog.open || (source === 'personal' ? !info.personalSettingsAvailable : !info.eligible)) return
     const personal = source === 'personal', name = personal ? '個人のChatGPT' : '学校のAI'
     selectedSource = source
     prompted.add(source)
     get('sharing-title').textContent = name + 'から「みんなのQ&A」への登録'
     get('sharing-label').textContent = name + 'で質問したときの登録方法'
-    get('sharing-disclosure').textContent = personal
+    get('school-consent-row').hidden = personal
+    get('school-auto-consent').checked = info.schoolAutoConsent === true
+    get('sharing-mode-row').hidden = !personal
+    get('sharing-mode-help').hidden = !personal
+    get('sharing-disclosure').textContent = !personal
+      ? '学校のAIを利用するには、質問から作った学習用Q&Aの自動登録への同意が必要です。チェックを外して保存すると、学校のAIの利用を停止できます。'
+      : info.personalUsesSchool
       ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
-      : '設定後の学校のAIとの会話から、同じ問題を学ぶ人に役立つ疑問を短い質問と回答にまとめます。'
-    get('sharing-mode').value = (personal ? info.personalMode : info.mode) || 'auto'
+      : '「自動登録」または「その都度ユーザーが承認」を選ぶと、登録時にChatGPTの本人確認情報をASVに送り、個人のChatGPTプランで作った短い質問と回答をASVに保存します。「その都度ユーザーが承認」では候補を自分で確認してから公開します。'
+    get('sharing-mode').value = personal ? info.personalMode || 'auto' : 'auto'
     get('sharing-web').checked = (personal ? info.personalWeb : info.schoolWeb) === true
     updateWebControl()
     get('sharing-status').textContent = ''
     dialog.showModal()
-    get('sharing-mode').focus()
+    get(personal ? 'sharing-mode' : 'school-auto-consent').focus()
   }
   function updateWebControl() {
     const field = get('sharing-web')
-    field.disabled = !info.webSettingsAvailable || get('sharing-mode').value === 'off'
+    field.disabled = selectedSource === 'school'
+      ? !info.webSettingsAvailable || !get('school-auto-consent').checked
+      : !info.personalWebAvailable || get('sharing-mode').value === 'off'
     if (field.disabled) field.checked = false
   }
   get('sharing-mode').addEventListener('change',updateWebControl)
+  get('school-auto-consent').addEventListener('change',updateWebControl)
   async function action(name, args, report = 'school-status') {
     try { receive(await invoke(name,args)); return true }
     catch (error) { get(report).textContent = errorText(error); return false }
@@ -117,8 +136,8 @@ export function mountSchool(window, invoke, receive) {
     get('school-connected').hidden = !info.connected
     get('school-identity').textContent = info.email || ''
     get('school-status').textContent = info.status || ''
-    get('school-sharing-open').disabled = !info.eligible
-    get('personal-sharing-open').disabled = !info.eligible || !info.personalSettingsAvailable
+    get('school-sharing-open').disabled = !info.eligible || !!state.busy
+    get('personal-sharing-open').disabled = !info.personalSettingsAvailable || !!state.busy
     get('school-signout').disabled = state.busy
     for (const control of get('school-signin').querySelectorAll('input,button')) control.disabled = !!state.busy
     if (info.connected) {
@@ -129,18 +148,20 @@ export function mountSchool(window, invoke, receive) {
       get('school-password-options').open = false
     }
     showCodeForm()
-    if (wasUser !== info.userId) {
+    const sharingUser = JSON.stringify([info.userId, info.personalAccountId])
+    if (wasUser !== sharingUser) {
       prompted.clear()
       if (dialog.open) dialog.close()
-      wasUser = info.userId
+      wasUser = sharingUser
       refreshCommunity()
     } else if (wasVerified !== info.verified) refreshCommunity()
     const personal = provider === 'personal'
-    const needsWebConsent = info.webSettingsAvailable && (personal ? info.personalWeb : info.schoolWeb) == null
-    if (((personal ? info.personalMode : info.mode) == null || needsWebConsent) && !prompted.has(provider)) present(provider)
+    const needsConsent = personal
+      ? info.personalMode == null || (info.personalWebAvailable && info.personalWeb == null)
+      : !info.schoolAutoConsent || (info.webSettingsAvailable && info.schoolWeb == null)
+    if (needsConsent && !prompted.has(provider) && !state.busy) present(provider)
   }
   function mountCollection(panel) {
-    const collection = panel.dataset.collection
     const summary = panel.querySelector('summary'), label = summary.textContent
     const status = panel.querySelector('[role="status"]'), parent = panel.querySelector('.qa-items')
     const reload = panel.querySelector('button')
@@ -152,13 +173,21 @@ export function mountSchool(window, invoke, receive) {
       if (!serial || !panel.open) return
       status.textContent = label + 'を読み込み中…'
       try {
-        const items = await invoke('publicQA',{problemId:serial,collection})
+        const groups = [['beginner','事前に自動生成'], ['community','利用者の質問から生成']]
+        const results = await Promise.allSettled(groups.map(([collection]) => invoke('publicQA',{problemId:serial,collection})))
         if (revision !== version || !panel.open) return
-        status.textContent = items.length ? items.length + '件' : 'この問題の' + label + 'はまだありません。'
-        for (const [i,item] of items.entries()) {
+        const items = [], failed = []
+        for (const [index, result] of results.entries()) {
+          const [collection, origin] = groups[index]
+          if (result.status === 'fulfilled') {
+            for (const item of result.value) items.push({item, origin, collection})
+          } else failed.push(origin + 'の読み込みに失敗しました。')
+        }
+        status.textContent = (items.length ? items.length + '件。' : (failed.length ? '' : 'この問題のQ&Aはまだありません。')) + failed.join(' ')
+        for (const [i,{item,origin,collection}] of items.entries()) {
           const article = doc.createElement('article'), title = doc.createElement('h3')
-          title.textContent = 'Q&A ' + (i + 1)
-          article.append(title,readingField(doc,'質問 ' + (i+1),item.question),readingField(doc,'回答 ' + (i+1),item.answer))
+          title.textContent = 'Q&A ' + (i + 1) + '　' + origin
+          article.append(title,...qaFields(doc,item,'質問 ' + (i+1),'回答 ' + (i+1)))
           if (collection === 'community' && (item.can_withdraw || item.mine)) {
             const undo = doc.createElement('button')
             undo.type = 'button'
@@ -179,13 +208,11 @@ export function mountSchool(window, invoke, receive) {
     reload.addEventListener('click',refresh)
     return refresh
   }
-  const refreshBeginner = mountCollection(doc.querySelector('[data-collection="beginner"]'))
   const refreshCommunity = mountCollection(doc.querySelector('[data-collection="community"]'))
   window.addEventListener('asv:problem',event => {
     const serial = event.detail?.question?.serial || ''
     if (problem === serial) return
     problem = serial
-    void refreshBeginner()
     void refreshCommunity()
   })
   window.addEventListener('asv:qa-changed',event => {
@@ -222,7 +249,7 @@ export function mountSchool(window, invoke, receive) {
   get('school-provider').addEventListener('change', async event => {
     if (!await action('provider',{id:event.target.value})) get('school-provider').value = provider
   })
-  get('settings-open').addEventListener('click',() => { if (info.connected) void action('schoolRefresh',{}) })
+  get('settings-open').addEventListener('click',() => { if (info.connected || info.personalSettingsAvailable) void action('schoolRefresh',{}) })
   get('school-sharing-open').onclick = () => present('school')
   get('personal-sharing-open').onclick = () => present('personal')
   get('school-signout').onclick = () => action('schoolLogout',{})
@@ -230,8 +257,11 @@ export function mountSchool(window, invoke, receive) {
   get('sharing-save').onclick = async () => {
     if (submitted) return
     submitted = true; get('sharing-save').disabled = true
-    const settings = {source:selectedSource,mode:get('sharing-mode').value}
-    if (info.webSettingsAvailable) settings.webShare = get('sharing-web').checked
+    const personal = selectedSource === 'personal'
+    const consent = get('school-auto-consent').checked
+    const settings = personal ? {source:'personal',mode:get('sharing-mode').value}
+      : {source:'school',mode:consent ? 'auto' : 'off',schoolAutoConsent:consent}
+    if (personal ? info.personalWebAvailable : info.webSettingsAvailable) settings.webShare = get('sharing-web').checked
     try { if (await action('schoolSettings',settings,'sharing-status')) dialog.close() }
     finally { submitted = false; get('sharing-save').disabled = false }
   }
@@ -240,13 +270,14 @@ export function mountSchool(window, invoke, receive) {
     showState, present,
     openSettings() {
       if (!get('settings').open) get('settings-open').click()
-      const focus = info.connected ? get(provider === 'personal' ? 'personal-sharing-open' : 'school-sharing-open') : get('school-email')
+      const focus = provider === 'personal' && info.personalSettingsAvailable ? get('personal-sharing-open')
+        : get(info.connected ? 'school-sharing-open' : 'school-email')
       const target = focus.disabled ? get('school-verify') : focus
       target.focus()
     },
     async initialize() {
       await action('state',{})
-      if (info.connected) await action('schoolRefresh',{})
+      if (info.connected || info.personalSettingsAvailable) await action('schoolRefresh',{})
     }
   }
 }

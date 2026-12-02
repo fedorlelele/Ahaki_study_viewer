@@ -51,6 +51,7 @@ function bounded(value, min, max, fallback) {
 const saved = readObject(prefKey);
 const prefs = {
   theme: ['light', 'dark', 'system'].includes(saved.theme) ? saved.theme : 'system',
+  strongBorders: saved.strongBorders === true,
   font: Object.hasOwn(fonts, saved.font) ? saved.font : 'system',
   size: bounded(saved.size, 14, 40, defaults.size), spacing: bounded(saved.spacing, 0, 18, defaults.spacing),
   rate: bounded(saved.rate, -10, 10, defaults.rate), voice: typeof saved.voice === 'string' ? saved.voice : '',
@@ -450,6 +451,7 @@ window.addEventListener('asv:chat-ready', () => questionEvent('asv:problem'));
 function applyAppearance() {
   const root = document.documentElement;
   root.dataset.theme = prefs.theme;
+  root.toggleAttribute('data-strong-borders', prefs.strongBorders);
   root.style.setProperty('--size', prefs.size + 'pt');
   root.style.setProperty('--gap-line', prefs.spacing + 'pt');
   root.style.setProperty('--family', fonts[prefs.font]);
@@ -596,6 +598,7 @@ async function loadVoiceOptions() {
 }
 function openSettings() {
   $('theme').value = prefs.theme; $('font').value = prefs.font;
+  $('strong-borders').checked = prefs.strongBorders;
   $('size').value = prefs.size; $('spacing').value = prefs.spacing; $('rate').value = prefs.rate;
   $('auto-read').checked = prefs.autoRead; $('dictionary-enabled').checked = prefs.dictionary;
   $('keys-enabled').checked = prefs.keysEnabled;
@@ -613,6 +616,9 @@ $('settings').addEventListener('close', () => {
 });
 for (const key of ['theme','font','voice']) $(key).onchange = e => {
   prefs[key] = e.target.value; applyAppearance(); savePreferences();
+};
+$('strong-borders').onchange = e => {
+  prefs.strongBorders = e.target.checked; applyAppearance(); savePreferences();
 };
 for (const [key, min, max] of [['size',14,40],['spacing',0,18],['rate',-10,10]]) {
   $(key).onchange = e => {

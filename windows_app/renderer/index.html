@@ -63,10 +63,6 @@
             <div id="explanation-wrap"><h4 id="explanation-title">解説</h4><textarea id="explanation" class="reading-text" aria-labelledby="explanation-title" aria-readonly="true" rows="1" spellcheck="false"></textarea></div>
             <button id="retry">もう一度解く</button>
           </section>
-          <details class="public-qa" data-collection="beginner"><summary>やさしいQ&amp;A</summary>
-            <p id="beginner-status" role="status"></p><div class="qa-items"></div>
-            <button type="button">やさしいQ&amp;Aを更新</button>
-          </details>
           <details class="public-qa" data-collection="community"><summary>みんなのQ&amp;A</summary>
             <p id="community-status" role="status"></p><div class="qa-items"></div>
             <button type="button">みんなのQ&amp;Aを更新</button>
@@ -102,6 +98,7 @@
       <section aria-labelledby="display-title">
         <h3 id="display-title">表示</h3>
         <label class="setting-line">外観<select id="theme"><option value="system">システムに従う</option><option value="light">ライト</option><option value="dark">ダーク</option></select></label>
+        <label class="check-line"><input type="checkbox" id="strong-borders">枠線を強調</label>
         <label class="setting-line">フォント<select id="font"><option value="system">システム標準</option><option value="gothic">游ゴシック</option><option value="mincho">游明朝</option><option value="ud">BIZ UDゴシック</option></select></label>
         <label class="setting-line">文字サイズ（pt）<input type="number" id="size" min="14" max="40" step="1" inputmode="numeric"></label>
         <label class="setting-line">追加の行間（pt）<input type="number" id="spacing" min="0" max="18" step="1" inputmode="numeric"></label>
@@ -149,11 +146,11 @@
         </div>
         <div id="school-connected" hidden>
           <p id="school-identity"></p>
-          <button id="school-sharing-open" type="button">学校のAIで質問したときのみんなのQ&amp;A登録方法</button>
-          <button id="personal-sharing-open" type="button">個人のChatGPTで質問したときのみんなのQ&amp;A登録方法</button>
+          <button id="school-sharing-open" type="button">学校のAIの自動登録への同意と掲載先</button>
           <button id="school-verify" type="button">学校アカウントの状態を再確認</button>
           <button id="school-signout" type="button">学校アカウントからログアウト</button>
         </div>
+        <button id="personal-sharing-open" type="button">個人のChatGPTで質問したときのみんなのQ&amp;A登録方法</button>
         <p id="school-status" role="status"></p>
       </section>
       <section aria-labelledby="answer-sync-title">
@@ -176,12 +173,13 @@
   <dialog id="sharing-dialog" aria-labelledby="sharing-title" aria-describedby="sharing-explanation">
     <div class="dialog-header"><h2 id="sharing-title">みんなのQ&amp;Aへの登録</h2></div>
     <div class="settings-panels">
-      <p id="sharing-explanation">あなた自身の登録方法を選んでください。初めて設定するときは、確定するまで共有しません。「みんなのQ&amp;A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
+      <p id="sharing-explanation">「みんなのQ&amp;A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
       <p id="sharing-disclosure"></p>
-      <label class="setting-line"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
+      <label class="check-line" id="school-consent-row"><input type="checkbox" id="school-auto-consent">Q&amp;Aの自動登録に同意して学校のAIを使う</label>
+      <label class="setting-line" id="sharing-mode-row"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
         <option value="auto">自動登録</option><option value="review">その都度ユーザーが承認</option><option value="off">登録しない</option>
       </select></label>
-      <p>「自動登録」は学習に役立つQ&amp;Aをそのまま公開します。「その都度ユーザーが承認」は候補の全文を確認してから公開します。「登録しない」では候補を作成しません。</p>
+      <p id="sharing-mode-help">「自動登録」は学習に役立つQ&amp;Aをそのまま公開します。「その都度ユーザーが承認」は候補の全文を確認してから公開します。「登録しない」では候補を作成しません。</p>
       <label class="setting-line"><input type="checkbox" id="sharing-web" aria-describedby="sharing-web-help">Web版の「みんなのQ&amp;A」にも掲載する</label>
       <p id="sharing-web-help">オンにした後の新しい質問から、公開されたQ&amp;Aをログインしていない人を含むWeb版・Mac版・Windows版の全利用者が読めます。オフのときはMac版・Windows版だけに掲載します。</p>
       <button type="button" id="sharing-save">この設定で使う</button>

@@ -74,7 +74,7 @@ async function checkDesktopSharing(session, page) {
   const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
   await session.evaluate(({BrowserWindow}, original) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const school = {...original.school,connected:false,eligible:false,mode:null,personalMode:null,personalSettingsAvailable:true,webSettingsAvailable:true,schoolWeb:null,personalWeb:null};
+    const school = {...original.school,connected:false,eligible:false,mode:null,schoolAutoConsent:false,personalMode:null,personalSettingsAvailable:false,webSettingsAvailable:true,personalWebAvailable:true,schoolWeb:null,personalWeb:null};
     const state = {...original,provider:'personal',school};
     const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
     const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
@@ -84,10 +84,11 @@ async function checkDesktopSharing(session, page) {
       if (name === 'schoolSendCode') school.otpEmail = payload.email.trim().toLowerCase();
       if (name === 'schoolVerifyCode') {
         if (payload.code.normalize('NFKC') !== '012345' || payload.email !== school.otpEmail || payload.remember !== false) throw new Error('OTP fixture mismatch');
-        Object.assign(school,{connected:true,eligible:true,verified:true,userId:'demo',email:school.otpEmail,otpEmail:''});
+        Object.assign(school,{connected:true,eligible:true,verified:true,personalSettingsAvailable:true,personalUsesSchool:true,userId:'demo',email:school.otpEmail,otpEmail:''});
         Object.assign(state,{provider:'school',signedIn:true,canAsk:true,activeAccountId:'school:demo',threadScope:'school:demo',modelId:'school-model',effort:'low'});
       }
       if (name === 'schoolSettings') {
+        if (payload.source === 'school') school.schoolAutoConsent = payload.schoolAutoConsent;
         school[payload.source === 'personal' ? 'personalMode' : 'mode'] = payload.mode;
         school[payload.source === 'personal' ? 'personalWeb' : 'schoolWeb'] = payload.webShare;
       }
@@ -122,7 +123,8 @@ async function checkDesktopSharing(session, page) {
     await code.press('Enter');
     await page.locator('#sharing-dialog[open]').waitFor();
     assert.equal(await page.locator('#school-code').inputValue(),'');
-    assert.equal(await page.locator('#sharing-mode').inputValue(),'auto');
+    assert.equal(await page.locator('#school-auto-consent').isChecked(),false);
+    await page.locator('#school-auto-consent').check();
     assert.match(await page.locator('#sharing-explanation').innerText(),/全利用者/);
     assert.equal(await page.locator('#sharing-web').isChecked(),false);
     await page.locator('#sharing-save').press('Enter');
@@ -155,16 +157,19 @@ async function checkDesktopSharing(session, page) {
     await page.getByRole('button',{name:'この内容で登録する'}).press('Enter');
     await page.getByText('みんなのQ&Aに登録しました。',{exact:true}).waitFor();
     assert.deepEqual(await session.evaluate(() => globalThis.asvSmokePublication),['candidate','approve']);
-    for (const [collection,expected] of [['community','公開する回答です。'],['beginner','教材の回答です。']]) {
-      const panel = page.locator('[data-collection="' + collection + '"]');
-      await panel.locator('summary').press('Enter');
-      const answer = panel.getByRole('textbox',{name:'回答 1',exact:true});
+    const panel = page.locator('.public-qa');
+    await panel.locator('summary').press('Enter');
+    for (const [index,origin,expected] of [[1,'事前に自動生成','教材の回答です。'],[2,'利用者の質問から生成','公開する回答です。']]) {
+      const article = panel.getByRole('article').filter({has:page.getByRole('heading',{name:new RegExp(origin)})});
+      await article.waitFor();
+      assert.deepEqual(await article.locator('.qa-field > strong').allTextContents(),['質問','回答']);
+      const answer = panel.getByRole('textbox',{name:'回答 '+index,exact:true});
       assert.equal(await answer.inputValue(),expected);
       await answer.press('Home');
       await answer.press('ArrowRight');
       assert.equal(await answer.evaluate(el => el.selectionStart),1);
-      await panel.locator('summary').press('Enter');
     }
+    await panel.locator('summary').press('Enter');
   } finally {
     await session.evaluate(({BrowserWindow}, original) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents;
@@ -393,6 +398,8 @@ try {
     await page.keyboard.press('Escape');
     assert.doesNotMatch(await shortcut.getAttribute('aria-label'), /キーを入力/);
   }
+  await page.locator('#strong-borders').check();
+  assert.equal(await page.locator('#search').evaluate(el => getComputedStyle(el).borderTopWidth),'2px');
   await page.locator('#theme').selectOption('dark');
   await page.locator('#settings-close').click();
   if (process.platform === 'win32') {
@@ -413,6 +420,7 @@ try {
   assert.match(await current.page.locator('#feedback').innerText(),/正解/);
   await current.page.locator('#settings-open').click();
   assert.equal(await current.page.locator('#theme').inputValue(),'dark');
+  assert.equal(await current.page.locator('#strong-borders').isChecked(),true);
   console.log('ASV search, grading, chat, settings and persisted answers passed.');
 } finally {
   if (current) await current.session.close();

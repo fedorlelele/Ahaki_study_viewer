@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createChatService } from '../main/chat.mjs'
 import { issuer, resource, shareScope } from '../main/chat-protocol.mjs'
@@ -164,4 +164,31 @@ test('初回登録で検証済みIDを保存し、再同意によって利用を
   assert.equal(allowed.planWelcome,true)
   assert.equal(allowed.accounts.length,1)
   assert.equal((await service.handle('ackWelcome')).planWelcome,false)
+  const connection = service.sharingConnection()
+  assert.match(connection.key,/^[A-Za-z0-9_-]{43}$/)
+  assert.equal(issuedNonce,createHash('sha256').update('ASV desktop Q&A v1:' + connection.key).digest('base64url'))
+  const proof = await service.sharingProof()
+  assert.equal(proof.client_id,'registered')
+  assert.deepEqual(Object.keys(proof).sort(),['client_id','id_token'])
+  assert.equal(authorizations,2)
+  assert.ok(!JSON.stringify(await service.handle('state')).includes(connection.key))
+})
+
+test('個人プランのQ&A抽出は1往復を個人のモデルに送り、履歴や画面に別の回答を混ぜない',async () => {
+  const store = memoryStore([account('A')]), posted = []
+  const service = createChatService({store,fetchImpl:async (url, options) => {
+    if (url === resource + '/models') return catalog()
+    assert.equal(url,resource + '/responses')
+    assert.equal(options.headers.Authorization,'Bearer fixture-A')
+    posted.push(JSON.parse(options.body))
+    return success(JSON.stringify({eligible:true,question:'短い質問',answer:'短い回答'}))
+  }})
+  const draft = {context:'問題',question:'個人の質問',answer:'個人の回答'}
+  assert.deepEqual(await service.summarizeForSharing('A',draft),{question:'短い質問',answer:'短い回答'})
+  assert.deepEqual(JSON.parse(posted[0].input),draft)
+  assert.equal(posted[0].store,false)
+  assert.equal(posted[0].text.format.type,'json_schema')
+  assert.deepEqual(await service.handle('history',{problemId:'Q'}),[])
+  await assert.rejects(service.summarizeForSharing('B',draft))
+  assert.equal(posted.length,1)
 })
