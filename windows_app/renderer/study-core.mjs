@@ -41,9 +41,14 @@ export function answerNote(q) {
   return notes.filter(s => typeof s === 'string' && s && !s.includes('点字')).join(' / ');
 }
 
+// A Japanese full-width space separates phrases without a punctuation name for PC-Talker to speak.
+export function choiceReadingText(number, text, selected = false) {
+  return '選択肢' + number + '　' + text + (selected ? '　あなたの回答' : '');
+}
+
 export function questionText(q) {
   return [q.serial, '第' + q.exam_session + '回 ' + q.exam_type, q.subject, q.case_text, q.stem,
-    ...q.choices.map((s, i) => '選択肢' + (i + 1) + '。' + s)].filter(Boolean).join('\n');
+    ...q.choices.map((s, i) => choiceReadingText(i + 1, s))].filter(Boolean).join('\n');
 }
 
 export function solutionText(q) {

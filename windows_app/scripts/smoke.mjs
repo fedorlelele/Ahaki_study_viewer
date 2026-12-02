@@ -421,10 +421,13 @@ async function checkReadingNavigation(session, page) {
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.choice), '1');
+  const firstChoice = page.getByRole('button', {name:/^選択肢1\s+\S/});
+  assert.equal(await firstChoice.getAttribute('aria-label'), '選択肢1　' + clinical.choices[0]);
+  assert.ok(await firstChoice.evaluate(el => el === document.activeElement));
   await page.keyboard.press('Enter');
   const feedback = page.locator('#feedback');
   assert.ok(await feedback.evaluate(el => el === document.activeElement));
-  const selected = page.getByRole('button', {name:/選択肢1.*あなたの回答/});
+  const selected = page.getByRole('button', {name:/^選択肢1\s+[\s\S]+\s+あなたの回答$/});
   assert.equal(await selected.getAttribute('aria-disabled'), 'true');
   await page.keyboard.press('Shift+Tab');
   const gradedChoices = page.locator('#choices button');

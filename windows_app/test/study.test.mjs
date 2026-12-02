@@ -93,14 +93,14 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   const revealed = [];
   for (const id of ['case','stem']) $(id).scrollIntoView = options => revealed.push([id, options.block]);
   const update = {status:'current',message:'最新版を使用中です。'};
-  let remoteSnapshot = null;
+  let remoteSnapshot = null, updateChecks = 0;
   let runMenu, menuState;
   w.asv = {home:async()=>dataset,
     menu:{subscribe(fn){runMenu=fn;},update:async state=>{menuState=state;}},
     speech:{speak:async x=>spoken.push(x),stop:async()=>{ speechStops++; },voices:async()=>[],
     dictionary:async()=>({count:0}),importDictionary:async()=>({count:3})},
     syncQuestions:async()=>({snapshot:remoteSnapshot,syncedAt:'2026-11-27T01:00:00Z'}),
-    updates:{subscribe(){},status:async()=>({status:'idle'}),check:async()=>update}};
+    updates:{subscribe(){},status:async()=>({status:'idle'}),check:async()=>{updateChecks++; return update;}}};
   const names = ['window','document','localStorage','Option','CustomEvent'];
   for(const name of names){
     const previous = Object.getOwnPropertyDescriptor(globalThis,name);
@@ -122,13 +122,25 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   assert.equal($('serial').textContent,'A01-001');
   $('settings-close').click();
   assert.equal(d.activeElement.id,'search');
+  runMenu('updates');
+  await Promise.resolve();
+  assert.ok($('settings').open);
+  assert.equal(updateChecks,1);
+  assert.equal(d.activeElement.id,'update-state');
+  assert.equal($('update-state').textContent,update.message);
+  $('settings-close').click();
+  assert.equal(d.activeElement.id,'search');
   const composition = new w.InputEvent('beforeinput', {bubbles:true, cancelable:true, inputType:'insertText'});
   assert.equal($('stem').dispatchEvent(composition), false);
   $('stem').value = '変換中の入力';
   $('stem').dispatchEvent(new w.InputEvent('input', {bubbles:true, inputType:'insertCompositionText'}));
   assert.equal($('stem').value, a.stem);
+  assert.deepEqual([...$('choices').children].map(button=>button.getAttribute('aria-label')),
+    ['選択肢1　甲','選択肢2　乙','選択肢3　丙','選択肢4　丁']);
   $('read').click();
+  assert.match(spoken.at(-1).text,/選択肢1　甲\n選択肢2　乙/);
   key(w,'3',{ctrlKey:true});
+  assert.equal($('choices').querySelector('[data-choice="3"]').getAttribute('aria-label'),'選択肢3　丙　あなたの回答');
   assert.equal(speechStops,1);
   assert.ok(menuState.enabled.includes('retry') && !menuState.enabled.includes('choice1'));
   assert.equal(d.activeElement.id,'feedback'); assert.equal($('feedback').textContent,'正解');

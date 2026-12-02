@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
 const run = promisify(execFile);
+const probeSource = fileURLToPath(new URL('../test/fixtures/native-menu-probe.cs', import.meta.url));
 // Send through Windows so the OS menu and the renderer both see ordinary keyboard input.
 const sendKeys = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -74,7 +76,7 @@ export async function checkNativeMenu(session, page) {
     const handle = win.getNativeWindowHandle();
     return handle.length === 8 ? String(handle.readBigUInt64LE()) : String(handle.readUInt32LE());
   });
-  const keys = {Alt:18, Down:40, Enter:13, Escape:27, Ctrl:17, Add:107, S:83, F:70, V:86, I:73, D:68};
+  const keys = {Alt:18, Down:40, Enter:13, Escape:27, Ctrl:17, Add:107, S:83, F:70, U:85, V:86, I:73, D:68};
   async function press(...strokes) {
     const chords = strokes.map(stroke => stroke.split('+').map(key => {
       assert.ok(Object.hasOwn(keys, key), 'Unknown test key ' + key);
@@ -88,18 +90,31 @@ export async function checkNativeMenu(session, page) {
   const {stdout} = await press();
   const interactive = !stdout.startsWith('ARM64 runner could not foreground ASV:');
   if (!interactive) console.log(stdout.trim(), 'Checking installed menu actions and renderer keyboard input.');
-  assert.ok(await session.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()));
+  async function probe(operation, group = '', item = '') {
+    const script = String.raw`
+      $ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+      Add-Type -Path $env:ASV_TEST_PROBE -ReferencedAssemblies System,System.Windows.Forms,Accessibility
+      $hwnd = [IntPtr][long]$env:ASV_TEST_WINDOW
+      switch ($env:ASV_TEST_OPERATION) {
+        Inspect  { [NativeMenuProbe]::Inspect($hwnd) }
+        Navigate { [NativeMenuProbe]::Navigate($hwnd,$env:ASV_TEST_SETTINGS_NAME) }
+        Select   { [NativeMenuProbe]::Select($hwnd,$env:ASV_TEST_GROUP,$env:ASV_TEST_ITEM) }
+      }`;
+    const {stdout} = await run('powershell.exe', ['-NoProfile','-NonInteractive','-Command',script], {
+      timeout: 30000, windowsHide:true, env:{...process.env, ASV_TEST_PROBE:probeSource, ASV_TEST_WINDOW:handle,
+        ASV_TEST_OPERATION:operation, ASV_TEST_GROUP:group, ASV_TEST_ITEM:item, ASV_TEST_SETTINGS_NAME:'設定'}
+    });
+    if (stdout.trim()) console.log(stdout.trim());
+  }
+  await probe('Inspect');
+  if (interactive) await probe('Navigate');
   async function expectSize(value) {
     await page.waitForFunction(expected => Number(document.getElementById('size').value) === expected, value);
   }
-  async function select(id, ...strokes) {
+  async function select(group, item, ...strokes) {
     if (interactive) return press(...strokes);
-    await session.evaluate(({Menu,BrowserWindow}, id) => {
-      const menu = Menu.getApplicationMenu();
-      const item = menu.getMenuItemById(id);
-      if (!item?.enabled) throw new Error('Missing or disabled native menu item: ' + id);
-      item.click(item, BrowserWindow.getAllWindows()[0]);
-    }, id);
+    return probe('Select',group,item);
   }
   const before = await page.evaluate(() => ({
     size:Number(document.getElementById('size').value), focus:document.activeElement.id,
@@ -107,20 +122,43 @@ export async function checkNativeMenu(session, page) {
   }));
   const settings = page.locator('#settings');
   assert.ok(await settings.isHidden() && await page.locator('#feedback').isHidden());
-  await select('settings', 'Alt', 'Down', 'Enter');
+  await select('F', 'S', 'Alt', 'Down', 'Enter');
   await settings.waitFor();
   if (interactive) await press('Escape'); else await page.keyboard.press('Escape');
   await settings.waitFor({state:'hidden'});
-  await select('search', 'Alt+S', 'F');
+  // Make a real trip through the update dialog, using a fixture feed and no install.
+  await session.evaluate(({BrowserWindow}) => {
+    const ipc = BrowserWindow.getAllWindows()[0].webContents.ipc;
+    globalThis.menuUpdateChecks = 0;
+    ipc.handle('updates:check', () => {
+      globalThis.menuUpdateChecks++;
+      return {status:'available',message:'テスト用の更新があります。'};
+    });
+  });
+  try {
+    await select('F', 'U', 'Alt+F', 'U');
+    await page.waitForFunction(() => document.activeElement.id === 'update-state' &&
+      document.activeElement.textContent === 'テスト用の更新があります。');
+    assert.ok(await page.locator('#apply-update').isVisible());
+    assert.equal(await session.evaluate(() => globalThis.menuUpdateChecks), 1);
+    await page.keyboard.press('Escape');
+    await settings.waitFor({state:'hidden'});
+  } finally {
+    await session.evaluate(({BrowserWindow}) => {
+      BrowserWindow.getAllWindows()[0].webContents.ipc.removeHandler('updates:check');
+      delete globalThis.menuUpdateChecks;
+    });
+  }
+  await select('S', 'F', 'Alt+S', 'F');
   await page.waitForFunction(() => document.activeElement.id === 'search');
   assert.equal(await page.locator('#search').inputValue(), '');
-  await select('larger', 'Alt+V', 'I');
+  await select('V', 'I', 'Alt+V', 'I');
   await expectSize(before.size + 2);
-  await select('smaller', 'Alt+V', 'D');
+  await select('V', 'D', 'Alt+V', 'D');
   await expectSize(before.size);
   if (interactive) await press('Ctrl+Add'); else await page.keyboard.press('Control+NumpadAdd');
   assert.equal(Number(await page.locator('#size').inputValue()), before.size + 2, 'a shortcut must apply exactly one size step');
-  await select('smaller', 'Alt+V', 'D');
+  await select('V', 'D', 'Alt+V', 'D');
   await expectSize(before.size);
   assert.ok(await page.locator('#feedback').isHidden());
   if (before.lookupHidden) await page.locator('#toggle-results').click();

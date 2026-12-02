@@ -1,6 +1,6 @@
 import {
   actions, defaultShortcuts, keyChord, shortcutError, validateSnapshot, searchIndex, search, sharedQuestionSerials, subjectBrowseChoices,
-  validChoice, isCorrect, answerLabel, answerNote, questionText, solutionText
+  validChoice, isCorrect, answerLabel, answerNote, choiceReadingText, questionText, solutionText
 } from './study-core.mjs';
 import {createAnswerHistory} from './answer-history.mjs';
 
@@ -200,7 +200,7 @@ function renderReader() {
     const row = node('button', '', 'choice');
     row.type = 'button';
     row.dataset.choice = number;
-    row.setAttribute('aria-label', '選択肢' + number + '。' + value + (number === choice ? '。あなたの回答' : ''));
+    row.setAttribute('aria-label', choiceReadingText(number, value, number === choice));
     if (choice) row.setAttribute('aria-disabled', 'true');
     else row.title = prefs.keysEnabled ? prefs.shortcuts['choice' + number] ?? '' : '';
     const numberEl = node('span', String(number), 'choice-num');
@@ -557,11 +557,7 @@ if (api.menu) {
     if (!enabledMenuCommands().includes(id)) return;
     if (id === 'settings' || id === 'updates') {
       settingsReturnFocus = document.activeElement;
-      openSettings();
-      if (id === 'updates') {
-        $('check-update').focus();
-        $('check-update').click();
-      }
+      openSettings(id === 'updates');
     } else if (id === 'browse') {
       leaveNarrowChat();
       setLookup(true);
@@ -633,10 +629,11 @@ function paintUpdate(update) {
 function updateError(err) {
   paintUpdate({status:'error', message: err?.message ?? 'アップデートを確認できません。'});
 }
-$('check-update').onclick = async () => {
+async function checkForUpdates() {
   paintUpdate({status:'checking',message:'アップデートを確認しています…'});
   try { paintUpdate(await api.updates.check()); } catch (e) { updateError(e); }
-};
+}
+$('check-update').onclick = checkForUpdates;
 $('apply-update').onclick = async () => {
   paintUpdate({status:'downloading',message:'更新を準備しています…'});
   try { paintUpdate(await api.updates.apply()); } catch (e) { updateError(e); }
@@ -669,7 +666,7 @@ async function loadVoiceOptions() {
     if (!voices.length) $('speech-state').textContent = '利用できる音声を確認できません。Windows の音声設定を確認してください。';
   } catch (e) { $('speech-state').textContent = e.message; }
 }
-function openSettings() {
+function openSettings(checkUpdate = false) {
   $('theme').value = prefs.theme; $('font').value = prefs.font;
   $('strong-borders').checked = prefs.strongBorders;
   $('size').value = prefs.size; $('spacing').value = prefs.spacing; $('rate').value = prefs.rate;
@@ -679,9 +676,12 @@ function openSettings() {
   $('settings').showModal();
   loadVoiceOptions();
   api.speech.dictionary().then(showDictionary).catch(e => { $('dictionary-state').textContent = e.message; });
-  api.updates.status().then(paintUpdate).catch(updateError);
+  if (checkUpdate) {
+    void checkForUpdates();
+    $('update-state').focus();
+  } else api.updates.status().then(paintUpdate).catch(updateError);
 }
-$('settings-open').onclick = openSettings;
+$('settings-open').onclick = () => openSettings();
 $('settings-close').onclick = () => $('settings').close();
 $('settings').addEventListener('close', () => {
   assignment = null; refreshShortcutLabels();

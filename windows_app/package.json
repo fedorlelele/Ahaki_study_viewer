@@ -1,7 +1,7 @@
 {
   "name": "asv-windows",
   "productName": "ASV",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "理療科の国家試験過去問を学ぶ Ahaki Study Viewer",
   "author": "ASV Contributors",
   "private": true,
@@ -13,11 +13,12 @@
     "test": "node --test",
     "build": "npm run data && electron-builder --win nsis --publish never"
   },
-  "dependencies": {"marked": "18.0.5"},
+  "dependencies": {"koffi": "3.4.0", "marked": "18.0.5"},
   "devDependencies": {"electron": "45.5.0", "electron-builder": "26.18.0", "jsdom": "26.1.0", "playwright-core": "1.65.1"},
   "build": {
     "appId": "io.github.fedorlelele.ASV",
     "asar": true,
+    "asarUnpack": ["node_modules/@koromix/koffi-win32-*/**"],
     "files": ["main/**", "renderer/**", "package.json"],
     "extraResources": [
       {"from":"resources/ASVQuestions.json", "to":"ASVQuestions.json"},
