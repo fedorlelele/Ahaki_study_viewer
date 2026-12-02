@@ -20,7 +20,7 @@ function fn(name, functionName){
   throw new Error(`missing end: ${functionName}`);
 }
 function schoolChatControls(element) {
- return {schoolChatPanel:null, simpleSchoolChat:element(), resultSchoolChat:element(), simpleQuestionQa:element()};
+ return {schoolChatPanel:null, simpleSchoolChat:element(), resultSchoolChat:element(), simpleQuestionQa:element(), simpleDeepDive:element()};
 }
 function addFunctions(context, name, names){for(const item of names)vm.runInContext(fn(name,item),context);}
 function dom(){

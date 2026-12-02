@@ -19,6 +19,7 @@ function setup(t, {user = 'student', agreed = true, publicConsent = agreed, mobi
   t.after(() => dom.window.close());
   const w = dom.window, d = w.document, launcher = d.querySelector('button');
   w.matchMedia = () => ({matches:mobile, addEventListener() {}});
+  if (mobile) Object.defineProperty(w,'visualViewport',{value:Object.assign(new w.EventTarget(),{height:780,offsetTop:0,scale:1})});
   const calls = [], notices = [];
   const session = id => id ? {user:{id}} : null;
   let notify;
@@ -122,6 +123,35 @@ test('school OTP login and mandatory shared settings precede sending; public aut
   ui.type('質問'); ui.enter(); await settle();
   assert.equal(ui.calls.find(c=>c[0]==='send')[2].webRevision,'r2');
   ui.chat.close(); assert.equal(ui.$('main').inert,false);
+});
+
+test('on a phone the question opens above the keyboard and returns to the same draft and reading position', async t => {
+  const ui = setup(t,{mobile:true});
+  ui.chat.open({...first,questionText:'問題と選択肢だけ',context:'正答と解説を含む内部コンテキスト'},ui.launcher);
+  await waitForState(() => !ui.$('[data-form=send]').hidden,'school chat is ready');
+  const view = ui.w.visualViewport, panel = ui.$('#school-chat-panel'), content = ui.$('.sc-content');
+  Object.assign(view,{height:357,offsetTop:24}); view.dispatchEvent(new ui.w.Event('resize'));
+  assert.equal(panel.style.getPropertyValue('--sc-view-height'),'357px');
+  assert.equal(panel.style.getPropertyValue('--sc-view-top'),'24px');
+  const reference = ui.$('[data-act=reference]');
+  content.scrollTop=174; ui.type('途中の質問'); reference.click();
+  assert.equal(ui.$('.sc-reference-text').textContent,'問題と選択肢だけ');
+  assert.equal(ui.d.activeElement.id,'sc-reference-title');
+  assert.equal(ui.$('[data-form=send]').hidden,true);
+  assert.equal(content.hidden,true);
+  assert.equal(reference.getAttribute('aria-expanded'),'true');
+  ui.submit('send'); assert.ok(!ui.calls.some(call=>call[0]==='send'));
+  ui.$('#sc-reference').scrollTop=81;
+  panel.dispatchEvent(new ui.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(ui.d.activeElement,reference);
+  assert.equal(ui.$('#sc-input').value,'途中の質問');
+  assert.equal(content.scrollTop,174);
+  reference.click(); assert.equal(ui.$('#sc-reference').scrollTop,81); reference.click();
+  ui.$('#sc-input').focus(); ui.enter(); await settle();
+  assert.equal(ui.d.activeElement,content);
+  view.scale=2; view.dispatchEvent(new ui.w.Event('resize'));
+  assert.equal(panel.style.getPropertyValue('--sc-view-height'),'');
+  ui.chat.close(); assert.equal(ui.d.activeElement,ui.launcher);
 });
 
 test('desktop-only legacy consent requires a fresh choice before school questions can be sent', async t => {

@@ -12,7 +12,7 @@
       data-cf-beacon='{"token": "e88f0886e93c42adae0ff3dd06807843"}'
     ></script>
     <!-- End Cloudflare Web Analytics -->
-    <link rel="stylesheet" href="./shared/school-chat.css?v=3">
+    <link rel="stylesheet" href="./shared/school-chat.css?v=4">
     <style>
       :root {
         --bg-page: #f6f7f9;
@@ -928,7 +928,8 @@
       body[data-font-scale="large"] .qa-entry { font-size: 18px; }
       body[data-font-scale="xlarge"] .qa-entry { font-size: 20px; }
       .qa-entry .qa-answer { color: var(--ink); font-size: inherit; }
-      .qa-origin { display: block; color: var(--text-muted); font-size: .95em; }
+      .qa-origin, .qa-field-label { font-size: .75em; font-weight: 600; color: var(--text-muted); }
+      .qa-origin { margin-inline-end: .55em; white-space: nowrap; }
       .qa-question-heading { margin: var(--space-1) 0; font-size: 1em; }
       .qa-question-toggle {
         display: flex; align-items: baseline; gap: var(--space-2); width: 100%;
@@ -942,8 +943,8 @@
         border-width: 0 2px 2px 0; transform: rotate(45deg);
       }
       .qa-question-toggle[aria-expanded="true"]::after { transform: rotate(225deg); }
-      .qa-field-label { font-weight: bold; flex-shrink: 0; }
-      .qa-entry .qa-answer .qa-field-label { display: block; margin-bottom: var(--space-1); }
+      .qa-field-label { margin-inline-end: .45em; }
+      .qa-entry .qa-answer .qa-field-label { display: block; line-height: 1.3; }
       .qa-model {
         font-size: 12px;
         color: var(--text-muted);
@@ -980,26 +981,9 @@
       }
       .show-explanation .deep-dive-continuation { display: block; }
       .deep-dive-continuation[hidden] { display: none; }
-      .deep-dive-entry {
-        display: flex;
-        align-items: center;
-        gap: var(--space-3);
-        width: 100%;
-        padding: 14px 16px;
-        text-align: left;
-        border: 1px solid var(--accent);
-        border-radius: var(--radius-sm);
-        background: var(--accent-soft);
-        color: var(--accent-soft-ink);
-        cursor: pointer;
-      }
-      .deep-dive-entry[hidden] { display: none; }
-      .deep-dive-entry:hover { border-color: var(--accent-hover); }
-      .deep-dive-entry-copy { flex: 1; }
-      .deep-dive-entry-title { display: block; font-size: 15px; font-weight: 700; }
-      .deep-dive-entry-description { display: block; margin-top: 3px; font-size: 13px; }
-      .deep-dive-entry-arrow { font-size: 20px; }
-      .deep-dive-entry[aria-expanded="true"] .deep-dive-entry-arrow { transform: rotate(180deg); }
+      .deep-dive-continuation:has(> [hidden]) { display: none; }
+      .study-material-actions { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); max-width: 100%; }
+      .study-material-actions button { min-height: 44px; }
       .deep-dive-continuation > .deep-dive-panel {
         padding: 18px;
         border-top: 3px solid var(--accent);
@@ -2318,7 +2302,7 @@
     <script src="./shared/study-tools.js?v=2"></script>
     <script src="./shared/markdown.js"></script>
     <script src="./shared/school-ai.js?v=2"></script>
-    <script src="./shared/school-chat.js?v=3"></script>
+    <script src="./shared/school-chat.js?v=4"></script>
     <script>
       window.mountDesktopDownloads();
       const SUPABASE_URL = window.SUPABASE_URL || "";
@@ -2378,7 +2362,7 @@
         ,localQaLatestBySerial: {}
         ,qaLatestBySerial: {}
         ,qaIndexGeneration: 0
-        ,pendingCommunitySerial: ""
+        ,pendingMaterial: null
         ,tagCatalogByTag: {}
         ,tagEquivalentByNormalized: {}
         ,tagViewCounts: {}
@@ -4596,8 +4580,8 @@
         if (link.hash === "#school-chat" && link.searchParams.getAll("q").length === 1 && /^[AB]\d{2}-\d{3}$/.test(serial || "")) {
           linkedSchoolSerial = serial;
         }
-        if (link.hash === "#community-qa" && link.searchParams.getAll("q").length === 1 && /^[AB]\d{2}-\d{3}$/.test(serial || "")) {
-          state.pendingCommunitySerial = serial;
+        if (["#community-qa","#deep-dive"].includes(link.hash) && link.searchParams.getAll("q").length === 1 && /^[AB]\d{2}-\d{3}$/.test(serial || "")) {
+          state.pendingMaterial = {serial, hash:link.hash};
         }
         window.addEventListener("asv:question-qa-changed", event => {
           const serial = event.detail?.serial;
@@ -4607,18 +4591,29 @@
         });
       }
 
-      function openLinkedCommunityQa(container, serial) {
-        if (serial !== state.pendingCommunitySerial) return;
+      function openLinkedStudyMaterial(container, serial) {
+        const pending = state.pendingMaterial;
+        if (!pending || serial !== pending.serial) return;
         const url = new URL(window.location.href);
-        if (url.hash !== "#community-qa" || url.searchParams.get("q") !== serial) {
-          state.pendingCommunitySerial = "";
+        if (url.hash !== pending.hash || url.searchParams.get("q") !== serial) {
+          state.pendingMaterial = null;
           return;
         }
-        const button = container.querySelector(`button[aria-controls="question-qa-${serial}"]`);
+        const panel = pending.hash === "#deep-dive" ? "deep-dive" : "question-qa";
+        const button = container.querySelector(`button[aria-controls="${panel}-${serial}"]`);
         if (!button) return;
-        state.pendingCommunitySerial = "";
+        state.pendingMaterial = null;
         button.focus({preventScroll:true});
         button.click();
+      }
+
+      function questionQaTime(item) {
+        const raw = String(item.published_at || item.created_at || "").trim();
+        // Older offline exports store SQLite timestamps in UTC without a time zone.
+        const utc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw)
+          ? raw.replace(" ", "T") + "Z" : raw;
+        const time = Date.parse(utc);
+        return Number.isFinite(time) ? time : -Infinity;
       }
 
       function normalizeBeginnerQaItems(items) {
@@ -6328,7 +6323,7 @@
           const url = new URL(window.location.href);
           const beforeUrl = `${url.pathname}${url.search}${url.hash}`;
           url.searchParams.delete("medium");
-          if (["#community-qa","#school-chat"].includes(url.hash) && keyword !== url.searchParams.get("q")) url.hash = "";
+          if (["#community-qa","#school-chat","#deep-dive"].includes(url.hash) && keyword !== url.searchParams.get("q")) url.hash = "";
           if (keyword) url.searchParams.set("q", keyword);
           else url.searchParams.delete("q");
 
@@ -7882,25 +7877,9 @@
           deepDiveSection.className = "deep-dive-continuation";
           const deepDiveEntry = document.createElement("button");
           deepDiveEntry.type = "button";
-          deepDiveEntry.className = "deep-dive-entry";
+          deepDiveEntry.className = "action-btn";
           deepDiveEntry.setAttribute("aria-controls", `deep-dive-${q.serial}`);
           deepDiveEntry.setAttribute("aria-expanded", "false");
-          const deepDiveEntryCopy = document.createElement("span");
-          deepDiveEntryCopy.className = "deep-dive-entry-copy";
-          const deepDiveEntryTitle = document.createElement("span");
-          deepDiveEntryTitle.className = "deep-dive-entry-title";
-          deepDiveEntryTitle.textContent = "もっと理解を深める";
-          const deepDiveEntryDescription = document.createElement("span");
-          deepDiveEntryDescription.className = "deep-dive-entry-description";
-          deepDiveEntryDescription.textContent = "仕組みや似た知識との違いを、深掘り解説で読む";
-          deepDiveEntryCopy.append(deepDiveEntryTitle, deepDiveEntryDescription);
-          const deepDiveEntryArrow = document.createElement("span");
-          deepDiveEntryArrow.className = "deep-dive-entry-arrow";
-          deepDiveEntryArrow.textContent = "⌄";
-          deepDiveEntryArrow.setAttribute("aria-hidden", "true");
-          deepDiveEntry.append(deepDiveEntryCopy, deepDiveEntryArrow);
-          deepDiveSection.appendChild(deepDiveEntry);
-          card.appendChild(deepDiveSection);
 
           const qaSection = document.createElement("section");
           qaSection.className = "deep-dive-panel";
@@ -7937,7 +7916,7 @@
           };
           const renderQaItems = (items) => {
             qaList.textContent = "";
-            const list = Array.isArray(items) ? items : [];
+            const list = [...items].sort((a,b) => questionQaTime(b) - questionQaTime(a));
             if (!list.length) {
               qaHeader.textContent = "この問題にはまだQ&Aがありません。";
               return;
@@ -7948,7 +7927,13 @@
               entry.className = "proposal-item qa-entry";
               const origin = document.createElement("span");
               origin.className = "qa-origin";
-              origin.textContent = item.prepared ? "事前に自動生成" : "利用者の質問から生成";
+              const originShort = document.createElement("span");
+              originShort.setAttribute("aria-hidden", "true");
+              originShort.textContent = item.prepared ? "事前生成" : "利用者の質問";
+              const originSpoken = document.createElement("span");
+              originSpoken.className = "sr-only";
+              originSpoken.textContent = item.prepared ? "事前に自動生成" : "利用者の質問から生成";
+              origin.append(originShort, originSpoken);
               const heading = document.createElement("h4");
               heading.className = "qa-question-heading";
               const qBtn = document.createElement("button");
@@ -7959,7 +7944,9 @@
               qLabel.textContent = "質問";
               const qText = document.createElement("span");
               qText.textContent = item.question;
-              qBtn.append(qLabel, qText);
+              const questionLine = document.createElement("span");
+              questionLine.append(origin, qLabel, qText);
+              qBtn.appendChild(questionLine);
               heading.appendChild(qBtn);
               qBtn.setAttribute("aria-expanded", "false");
               const countersEnabled = !item.prepared && !item.desktopShared;
@@ -8096,7 +8083,7 @@
               const aText = document.createElement("div");
               renderMarkdownToElement(aText, item.answer);
               aBox.append(aLabel, aText);
-              entry.append(origin, heading, aBox, meta);
+              entry.append(heading, aBox, meta);
               qaList.appendChild(entry);
             });
           };
@@ -8119,13 +8106,13 @@
               read(`/desktop-ai/qa?collection=web-community&serial=${serial}`)
             ]);
             if (generation !== qaLoadGeneration) return;
-            const preparedItems = normalizeBeginnerQaItems(prepared.value?.item?.items).map(item => ({...item, prepared:true}));
+            const preparedItems = normalizeBeginnerQaItems(prepared.value?.item?.items).map(item => ({...item, prepared:true, published_at:prepared.value.item.updated_at}));
             const webItems = Array.isArray(web.value?.items) ? web.value.items : [];
             // Older servers can ignore the collection parameter. Accept only the explicitly Web-scoped feed.
             const scoped = consented.value?.collection === "web-community" && Array.isArray(consented.value.items);
             const shared = scoped ? consented.value.items
               .filter(item => typeof item?.id === "string" && item.id.startsWith("desktop-"))
-              .map(({id, question, answer}) => ({id, question, answer, desktopShared:true})) : [];
+              .map(({id, question, answer, published_at}) => ({id, question, answer, published_at, desktopShared:true})) : [];
             const list = [...preparedItems, ...mergeQaItems(webItems, localHistory, shared)];
             renderQaItems(list);
             if (prepared.status === "rejected" || web.status === "rejected" || !scoped) {
@@ -8928,9 +8915,12 @@
           deepDivePanel.setAttribute("role", "region");
           deepDivePanel.setAttribute("aria-label", `深掘り解説 ${q.serial}`);
           deepDivePanel.hidden = true;
+          deepDivePanel.toggleButton = deepDiveEntry;
+          menuPanels.push(deepDivePanel);
           const deepDiveHeading = document.createElement("h2");
           deepDiveHeading.className = "deep-dive-heading";
           deepDiveHeading.textContent = "深掘り解説";
+          deepDiveHeading.tabIndex = -1;
           deepDivePanel.appendChild(deepDiveHeading);
 	          const deepDiveStatus = document.createElement("div");
           deepDiveStatus.className = "note";
@@ -9140,7 +9130,7 @@
 	          const deepDiveBack = document.createElement("button");
           deepDiveBack.type = "button";
           deepDiveBack.className = "chip-link deep-dive-back";
-          deepDiveBack.textContent = "閉じて通常解説に戻る";
+          deepDiveBack.textContent = "深掘り解説を閉じる";
           deepDivePanel.appendChild(deepDiveBack);
 	          let deepDiveRawText = "";
           deepDiveReadBtn.addEventListener("click", async () => {
@@ -9176,11 +9166,13 @@
             copyToClipboard(deepDiveRawText);
           });
           const showDeepDivePanel = () => {
+            const opening = deepDivePanel.hidden;
             hideMenuPanels(deepDivePanel);
             card.classList.add("show-explanation");
             deepDiveSection.hidden = false;
             deepDivePanel.hidden = false;
             deepDiveEntry.setAttribute("aria-expanded", "true");
+            if (opening) deepDiveHeading.focus();
           };
           const hideDeepDivePanel = () => {
             deepDivePanel.hidden = true;
@@ -9188,8 +9180,7 @@
           };
           deepDiveBack.addEventListener("click", () => {
             hideDeepDivePanel();
-            deepDiveEntry.focus({ preventScroll: true });
-            explanation.scrollIntoView({ block: "start", behavior: "instant" });
+            deepDiveEntry.focus();
           });
 	          const renderDeepDive = (explanationText, tags, metadata = {}) => {
 	            showDeepDivePanel();
@@ -9388,8 +9379,6 @@
           };
 
           const updateDeepDiveMainButton = () => {
-            deepDiveEntry.hidden = !hasDeepDive;
-            deepDiveSection.hidden = !hasDeepDive && deepDivePanel.hidden;
             deepDiveMainBtn.hidden = false;
             deepDiveMainBtn.disabled = false;
             if (hasDeepDive) {
@@ -9397,7 +9386,7 @@
               return;
             }
             if (canUseAiGeneration()) {
-              setActionButtonLabel(deepDiveMainBtn, "◎", "深掘り解説");
+              setActionButtonLabel(deepDiveMainBtn, "◎", "深掘り解説を生成");
               deepDiveMainBtn.setAttribute("aria-label", "深掘り解説と関連タグを生成");
               deepDiveMainBtn.onclick = () => {
                 closeCardMenu();
@@ -9417,7 +9406,11 @@
           communityQaBtn.setAttribute("aria-expanded", "false");
           qaSection.toggleButton = communityQaBtn;
           communityQaBtn.addEventListener("click", () => toggleMenuPanel(qaSection, loadQaItems));
-          actions.appendChild(communityQaBtn);
+          setActionButtonLabel(deepDiveEntry, "◎", "深掘り解説");
+          const materialActions = document.createElement("div");
+          materialActions.className = "study-material-actions";
+          materialActions.append(communityQaBtn, deepDiveEntry);
+          actions.appendChild(materialActions);
           const schoolChatBtn = document.createElement("button");
           schoolChatBtn.type = "button";
           schoolChatBtn.className = "action-btn qa-main-btn";
@@ -9431,6 +9424,7 @@
             schoolChat ??= AhakiSchoolChat.mount({supabaseClient, apiBase: window.AI_API_BASE});
             schoolChat.open({
               serial: q.serial, subject: q.subject,
+              questionText: formatQuestionForCopy(q, {showAnswer:false, showExplanation:false}),
               context: formatQuestionForCopy({...q, explanation_latest: expText}, {showAnswer:true, showExplanation:true})
             }, schoolChatBtn);
           });
@@ -9478,6 +9472,7 @@
 	          }
 	          card.appendChild(actions);
 	          card.appendChild(qaSection);
+	          card.appendChild(deepDiveSection);
 	          card.appendChild(practicePanel);
 	          card.appendChild(senryuPanel);
 	          deepDiveSection.appendChild(deepDivePanel);
@@ -9525,7 +9520,7 @@
           container.appendChild(frag);
           decorateButtonVariants(container);
           if (list.length === 1) {
-            openLinkedCommunityQa(container, list[0].serial);
+            openLinkedStudyMaterial(container, list[0].serial);
             if (linkedSchoolSerial && linkedSchoolSerial === list[0].serial) {
               const launcher = container.querySelector(`[data-school-chat-serial="${linkedSchoolSerial}"]`);
               if (launcher) {

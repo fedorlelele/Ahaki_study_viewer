@@ -13,6 +13,7 @@
       <div class="sc-bar">
         <div class="sc-bar-title"><h2 id="sc-title" tabindex="-1" aria-describedby="sc-serial">学校AI</h2><span class="sc-problem" id="sc-serial"></span></div>
         <div class="sc-bar-actions">
+          <button type="button" data-act="reference" aria-controls="sc-reference" aria-expanded="false" hidden>問題</button>
           <button type="button" data-act="options" aria-expanded="false" aria-controls="sc-options"><span class="sc-menu-name">メニュー</span><span class="sc-menu-short">操作</span></button>
           <button type="button" data-act="close" aria-label="チャットを閉じて問題に戻る">閉じる</button>
         </div>
@@ -57,6 +58,10 @@
         <button type="button" data-act="reload" hidden>利用資格を再確認</button>
         <div class="sc-history"></div>
       </div>
+      <section id="sc-reference" aria-labelledby="sc-reference-title" tabindex="0" hidden>
+        <h3 id="sc-reference-title" tabindex="-1">問題と選択肢</h3>
+        <p class="sc-reference-text"></p>
+      </section>
       <form class="sc-compose" data-form="send" hidden>
         <label class="sc-visually-hidden" for="sc-input">この問題について質問</label>
         <textarea id="sc-input" rows="1" placeholder="質問を入力" aria-describedby="sc-keys" maxlength="60000"></textarea>
@@ -69,7 +74,7 @@
     const input = find("#sc-input"), consent = find("#sc-consent");
     const content = find(".sc-content"), options = find("#sc-options");
     const status = find(".sc-status"), history = find(".sc-history"), settings = find(".sc-settings");
-    const mobile = window.matchMedia?.("(max-width: 800px)");
+    const mobile = window.matchMedia?.("(max-width: 800px), (max-height: 500px) and (pointer: coarse)");
     const threads = new Map();
     const inerted = new Set();
     let userId = "", userKnown = false, authVersion = 0, profileVersion = 0;
@@ -77,6 +82,7 @@
     let accountRequest = new AbortController(), current = null, opener = null;
     let otpEmail = "", authBusy = false, authNotice = "", settingsNotice = "";
     let optionsOpen = false, wide = false, conversationScroll = 0;
+    let readingQuestion = false, chatScroll = 0, questionScroll = 0;
 
     const allowed = () => profile?.eligible && profile.mode === "auto" &&
       profile.school_auto_consent === true && profile.school_web === true && !!profile.school_revision;
@@ -155,6 +161,13 @@
     function renderControls(resetDraft = false) {
       if (panel.hidden) return;
       const t = thread();
+      content.hidden = readingQuestion;
+      find("#sc-reference").hidden = !readingQuestion;
+      action("reference").hidden = !mobile?.matches || !current?.questionText;
+      action("reference").textContent = readingQuestion ? "会話" : "問題";
+      action("reference").setAttribute("aria-label", readingQuestion ? "会話に戻る" : "問題と選択肢を読む");
+      action("reference").setAttribute("aria-expanded", String(readingQuestion));
+      action("options").hidden = readingQuestion;
       options.hidden = !optionsOpen;
       action("options").setAttribute("aria-expanded", String(optionsOpen));
       history.hidden = optionsOpen;
@@ -165,7 +178,7 @@
       find(".sc-destination").textContent = otpEmail ? otpEmail + " に確認コードを送りました。" : "";
       find(".sc-ineligible").hidden = optionsOpen || !userId || profile?.eligible !== false;
       settings.hidden = !userId || !profile?.eligible;
-      form("send").hidden = optionsOpen || !allowed();
+      form("send").hidden = readingQuestion || optionsOpen || !allowed();
       if (resetDraft) input.value = t?.draft || "";
       consent.disabled = saving;
       form("settings").querySelector("button").disabled = saving || !unsaved();
@@ -256,7 +269,22 @@
         button.setAttribute("aria-expanded", String(!panel.hidden && button.dataset.schoolChatSerial === current?.serial));
       });
     }
+    function syncViewport() {
+      const view = window.visualViewport;
+      if (panel.hidden || !mobile?.matches || !view || Math.abs(view.scale - 1) > 0.01) {
+        panel.style.removeProperty("--sc-view-height");
+        panel.style.removeProperty("--sc-view-top");
+        return;
+      }
+      // The mobile keyboard can cover the layout viewport while only the visual viewport shrinks.
+      panel.style.setProperty("--sc-view-height", view.height + "px");
+      panel.style.setProperty("--sc-view-top", view.offsetTop + "px");
+    }
+    window.visualViewport?.addEventListener("resize", syncViewport);
+    window.visualViewport?.addEventListener("scroll", syncViewport);
     function layout() {
+      if (!mobile?.matches && readingQuestion) toggleQuestion(false);
+      syncViewport();
       const modal = !panel.hidden && (wide || !!mobile?.matches);
       document.body.classList.toggle("asv-school-chat-wide", !panel.hidden && wide);
       action("expand").hidden = !!mobile?.matches;
@@ -274,6 +302,7 @@
         for (const element of inerted) element.inert = false;
         inerted.clear();
       }
+      renderControls();
     }
     function close(restoreFocus = true) {
       if (panel.hidden) return;
@@ -288,6 +317,8 @@
       if (!question?.serial || !question.context) return;
       current = question; opener = trigger; settingsNotice = ""; authNotice = ""; profileError = "";
       optionsOpen = !!profile?.eligible && !allowed(); conversationScroll = 0;
+      readingQuestion = false; questionScroll = 0;
+      find(".sc-reference-text").textContent = question.questionText || "";
       panel.hidden = false; document.body.classList.add("asv-school-chat-open");
       find(".sc-problem").textContent = question.serial;
       find(".sc-subject").textContent = [question.serial,question.subject].filter(Boolean).join("　");
@@ -297,6 +328,20 @@
       else content.scrollTop = 0;
       if (userId && !saving) refresh();
     }
+    function toggleQuestion(show) {
+      if (show) chatScroll = content.scrollTop;
+      else questionScroll = find("#sc-reference").scrollTop;
+      readingQuestion = show;
+      renderControls();
+      if (show) {
+        find("#sc-reference").scrollTop = questionScroll;
+        find("#sc-reference-title").focus({preventScroll:true});
+      } else {
+        content.scrollTop = chatScroll;
+        (mobile?.matches ? action("reference") : find("#sc-title")).focus({preventScroll:true});
+      }
+    }
+    action("reference").addEventListener("click", () => toggleQuestion(!readingQuestion));
     mobile?.addEventListener("change",layout);
     action("close").addEventListener("click",() => close());
     action("reload").addEventListener("click",refresh);
@@ -326,7 +371,12 @@
     });
     panel.addEventListener("keydown",event => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape") { event.preventDefault(); close(); return; }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (readingQuestion) toggleQuestion(false);
+        else close();
+        return;
+      }
       if (event.key !== "Tab" || panel.getAttribute("aria-modal") !== "true") return;
       const stops = Array.from(panel.querySelectorAll('button,input,textarea,summary,a[href],[tabindex="0"]')).filter(el =>
         !el.disabled && !el.closest("[hidden]") && (!el.closest("details:not([open])") || el.tagName === "SUMMARY"));
@@ -403,7 +453,7 @@
     form("send").addEventListener("submit",async event => {
       event.preventDefault();
       const prompt = input.value.trim(), t = thread();
-      if (!prompt || !allowed() || !current || !t || t.pending || saving || loading || unsaved()) return;
+      if (!prompt || !allowed() || !current || !t || t.pending || readingQuestion || optionsOpen || saving || loading || unsaved()) return;
       const owner = userId, epoch = authVersion, {serial,context} = current;
       const messages = [];
       for (const previous of t.turns.slice(-31)) {
@@ -413,6 +463,7 @@
       const turn = {id:crypto.randomUUID(),context,prompt,webRevision:profile.school_revision};
       t.pending = true; t.turns.push(turn); t.draft = ""; t.notice = ""; settingsNotice = "";
       renderHistory(); renderControls(true);
+      if (mobile?.matches && form("send").contains(document.activeElement)) content.focus({preventScroll:true});
       content.scrollTop = content.scrollHeight;
       try {
         const result = await api.send(owner,{serial,context,messages,webRevision:turn.webRevision,turnId:turn.id},accountRequest.signal);
@@ -428,7 +479,7 @@
       } finally {
         t.pending = false;
         if (epoch === authVersion && current?.serial === serial) {
-          const follow = !panel.hidden && !optionsOpen && content.scrollHeight - content.scrollTop - content.clientHeight < 8;
+          const follow = !panel.hidden && !readingQuestion && !optionsOpen && content.scrollHeight - content.scrollTop - content.clientHeight < 8;
           const readingPosition = content.scrollTop;
           renderHistory(); renderControls(true);
           if (follow && turn.answer) revealLatestAnswer();

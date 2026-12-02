@@ -8,7 +8,7 @@ body.asv-school-chat-open .back-to-top { right: calc(var(--asv-chat-width) + 1re
 .asv-school-chat {
   position: fixed; inset: 0 0 0 auto; z-index: 1200; width: var(--asv-chat-width);
   box-sizing: border-box; display: flex; flex-direction: column;
-  container: school-chat / inline-size;
+  container: school-chat / size;
   background: var(--surface, #fff); color: var(--ink, #17212b);
   border-inline-start: 2px solid var(--border-control, #657080);
   font-family: inherit; font-size: inherit; line-height: 1.6; overflow-wrap: anywhere;
@@ -34,7 +34,8 @@ body.asv-school-chat-open .back-to-top { right: calc(var(--asv-chat-width) + 1re
 .asv-school-chat h2 { font-size: 1em; }
 .asv-school-chat h3, .asv-school-chat h4 { font-size: 1em; }
 .asv-school-chat .sc-problem, .asv-school-chat .sc-help { color: var(--text-muted, #485464); }
-.asv-school-chat .sc-content { flex: 1; min-height: 0; overflow: auto; padding: .4em .7em; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.asv-school-chat :where(.sc-content, #sc-reference) { flex: 1; min-height: 0; overflow: auto; padding: .4em .7em; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.asv-school-chat .sc-reference-text { white-space: pre-wrap; margin-block: .45em; }
 .asv-school-chat :is(button, input, textarea) {
   font: inherit; line-height: 1.4; border: 1px solid var(--border-control, #657080); border-radius: .35em;
   background: var(--surface, #fff); color: var(--ink, #17212b);
@@ -75,16 +76,25 @@ body.asv-school-chat-wide .sc-content,
 body.asv-school-chat-wide .sc-compose { padding-inline: max(.7em, (100% - 76ch) / 2); }
 body[data-font-scale=large] .asv-school-chat { font-size: 18px; }
 body[data-font-scale=xlarge] .asv-school-chat { font-size: 20px; }
-@media (max-width: 800px) {
+@media (max-width: 800px), (max-height: 500px) and (pointer: coarse) {
   body.asv-school-chat-open { padding-inline-end: 0; overflow: hidden; }
-  .asv-school-chat { width: 100%; height: 100%; height: 100dvh; border: 0; }
+  body.asv-school-chat-open .asv-school-chat {
+    width: 100%; top: var(--sc-view-top, 0px); bottom: auto; height: 100%;
+    height: var(--sc-view-height, 100dvh); border: 0;
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .asv-school-chat .sc-bar .sc-problem { display: none; }
+  .asv-school-chat button[data-act=reference] { min-width: 3em; }
+  .asv-school-chat .sc-bar-actions button, .asv-school-chat .sc-compose button { min-height: max(44px, 1.9em); }
+  .asv-school-chat .sc-compose textarea { max-height: min(4.8em, 20cqh); }
 }
-@media (max-height: 28rem) {
+@container school-chat (max-height: 28rem) {
   .asv-school-chat .sc-bar, .asv-school-chat .sc-compose { padding: 3px 6px; }
   .asv-school-chat .sc-bar-actions button,
   .asv-school-chat .sc-compose :is(textarea,button) { min-height: 1.6em; padding-block: .05em; }
   .asv-school-chat .sc-compose { padding-bottom: max(3px, env(safe-area-inset-bottom)); }
-  .asv-school-chat .sc-content { padding-block: 2px; }
+  .asv-school-chat :where(.sc-content, #sc-reference) { padding-block: 2px; }
 }
 @container school-chat (max-width: 16em) {
   .asv-school-chat .sc-bar { gap: .15em; padding-inline: .2em; }
@@ -92,5 +102,10 @@ body[data-font-scale=xlarge] .asv-school-chat { font-size: 20px; }
   .asv-school-chat .sc-bar-actions button { padding-inline: .2em; }
   .asv-school-chat .sc-bar .sc-problem, .asv-school-chat .sc-menu-name { display: none; }
   .asv-school-chat .sc-menu-short { display: inline; }
+}
+@container school-chat (max-width: 12em) {
+  .asv-school-chat .sc-bar:has([data-act=reference]:not([hidden])) .sc-bar-title {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
 }
 @media print { .asv-school-chat { display: none !important; } body.asv-school-chat-open { padding-inline-end: 0; } }

@@ -12,7 +12,7 @@
       data-cf-beacon='{"token": "e88f0886e93c42adae0ff3dd06807843"}'
     ></script>
     <!-- End Cloudflare Web Analytics -->
-    <link rel="stylesheet" href="./shared/school-chat.css?v=3" />
+    <link rel="stylesheet" href="./shared/school-chat.css?v=4" />
     <style>
       :root {
         --bg-page: #ffffff;
@@ -206,6 +206,9 @@
         gap: 10px;
         flex-wrap: wrap;
       }
+      .study-material-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5em; }
+      .study-material-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+      .study-material-actions a[hidden] { display: none; }
       .actions button {
         min-width: 180px;
       }
@@ -384,7 +387,10 @@
         <div class="actions">
           <button id="confirmBtn">回答を確定</button>
           <button id="simpleSchoolChat" type="button" aria-controls="school-chat-panel" aria-expanded="false">学校AIに質問</button>
-          <a id="simpleQuestionQa" href="./index.html">みんなのQ&amp;A</a>
+          <span class="study-material-actions">
+            <a id="simpleQuestionQa" href="./index.html">みんなのQ&amp;A</a>
+            <a id="simpleDeepDive" href="./index.html">深掘り解説</a>
+          </span>
           <button class="topBtn">トップへ戻る</button>
         </div>
         <div class="actions">
@@ -454,7 +460,7 @@
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.15/dist/purify.min.js" integrity="sha256-8mOwU2ngUPoXXU7LnJNY60JTYC1RApet+zHfSLLxxNU=" crossorigin="anonymous"></script>
     <script src="./shared/markdown.js"></script>
     <script src="./shared/school-ai.js?v=2"></script>
-    <script src="./shared/school-chat.js?v=3"></script>
+    <script src="./shared/school-chat.js?v=4"></script>
     <script>
       window.mountDesktopDownloads();
       const SUPABASE_URL = window.SUPABASE_URL || "";
@@ -466,6 +472,7 @@
       const SIMPLE_SESSION_KEY = "simple_session_v1";
       const simpleSchoolChat = document.getElementById("simpleSchoolChat");
       const resultSchoolChat = document.getElementById("resultSchoolChat");
+      const simpleDeepDive = document.getElementById("simpleDeepDive");
       const simpleQuestionQa = document.getElementById("simpleQuestionQa");
       let schoolChatPanel = null;
       function openSchoolChat() {
@@ -478,6 +485,7 @@
         schoolChatPanel ??= window.AhakiSchoolChat.mount({supabaseClient, apiBase:window.AI_API_BASE});
         resultOverlay.classList.remove("show");
         schoolChatPanel.open({serial:q.serial, subject:q.subject,
+          questionText:formatQuestionForCopy(q, {showAnswer:false, showExplanation:false}),
           context:formatQuestionForCopy(q, {showAnswer:true, showExplanation:true})}, simpleSchoolChat);
       }
       simpleSchoolChat.addEventListener("click", openSchoolChat);
@@ -1237,6 +1245,7 @@
         simpleSchoolChat.disabled = true;
         resultSchoolChat.hidden = true;
         simpleQuestionQa.hidden = true;
+        simpleDeepDive.hidden = true;
         state.displayedQuestion = null;
         confirmBtn.disabled = true;
         if (base) {
@@ -1265,6 +1274,8 @@
         simpleSchoolChat.dataset.schoolChatSerial = q.serial;
         simpleQuestionQa.href = "./index.html?q=" + encodeURIComponent(q.serial) + "#community-qa";
         simpleQuestionQa.hidden = false;
+        simpleDeepDive.href = "./index.html?q=" + encodeURIComponent(q.serial) + "#deep-dive";
+        simpleDeepDive.hidden = false;
         resultBack.textContent = "問題に戻る";
         resultNext.hidden = false;
         noResultsMode = false;

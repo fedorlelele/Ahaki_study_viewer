@@ -101,6 +101,8 @@ test('subject entry waits for data, offers matching exams, and opens the selecte
   assert.equal(window.location.search, '');
   assert.equal(get('simpleQuestionQa').hash, '#community-qa');
   assert.equal(get('simpleQuestionQa').search, '?q=A01-001');
+  assert.equal(get('simpleQuestionQa').nextElementSibling, get('simpleDeepDive'));
+  assert.equal(get('simpleDeepDive').search + get('simpleDeepDive').hash,'?q=A01-001#deep-dive');
   let opened;
   window.AhakiSchoolAPI = {};
   window.AhakiSchoolChat = { mount: () => ({open: (question, button) => { opened = {question, button}; }}) };

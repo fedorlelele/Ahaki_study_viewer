@@ -14,7 +14,7 @@ const functions = part('      async function loadQaSerials()', '      function l
 const model = part('      function formatQaModelName(model)', '\n      }') + '\n      }';
 const panel = part('          const qaSection = document.createElement("section");', '          qaSection.addEventListener("asv:reload-qa",') +
   part('          qaSection.addEventListener("asv:reload-qa",', '          });') + '          });';
-const button = part('          const communityQaBtn =', '          actions.appendChild(communityQaBtn);') + '          actions.appendChild(communityQaBtn);';
+const button = part('          const communityQaBtn =', '          const schoolChatBtn =');
 const serial = 'A01-001';
 const prepared = {question:'教材の質問', answer:'教材の回答', order:1, focus:'仕組み'};
 const archived = {id:'legacy', question:'Webの質問', answer:'Webの回答', model:'gemini-3.7-flash', view_count:5, like_count:2};
@@ -28,9 +28,9 @@ function setup(t, {url = 'https://asv.example/index.html', local = [], handler} 
   const calls = [];
   const e = {prepared:[prepared], archived:[archived], shared:[shared], collection:'web-community',
     index:{serials:[serial],latest_by_serial:{[serial]:'2026-12-02'}}, state:{qaLiked:new Set(), qaViewed:new Set(),
-      qaIndexGeneration:0,localQaLatestBySerial:{},pendingCommunitySerial:''}};
+      qaIndexGeneration:0,localQaLatestBySerial:{},pendingMaterial:null}};
   Object.assign(w, {AI_API_BASE:'https://worker.example', state:e.state, q:{serial,qa_list:local}, menuPanels:[],
-    actions:w.document.createElement('div'),
+    deepDiveEntry:w.document.createElement('button'), actions:w.document.createElement('div'),
     setActionButtonLabel:(btn, _icon, label) => { btn.textContent = label; },
     toggleMenuPanel:async (region, load) => {
       region.hidden = !region.hidden;
@@ -46,14 +46,15 @@ function setup(t, {url = 'https://asv.example/index.html', local = [], handler} 
         const result = handler(path, options);
         if (result) return result;
       }
-      if (path.pathname === '/ai/question_beginner_qa') return ok({item:{items:e.prepared}});
+      if (path.pathname === '/ai/question_beginner_qa') return ok({item:{items:e.prepared,updated_at:e.preparedDate}});
       if (path.pathname === '/ai/question_qa') return ok({items:e.archived});
       if (path.pathname === '/ai/question_qa_index') return ok(e.index);
       if (path.pathname === '/desktop-ai/qa') return ok({collection:e.collection,items:e.shared});
       if (path.pathname === '/ai/question_qa/view') return ok({});
       throw new Error('Unexpected request ' + path);
     }});
-  w.eval(functions + model + panel + button + '\n window.qaPanel = {qaSection, loadQaItems, communityQaBtn, initCommunityQa, openLinkedCommunityQa,loadQaSerials};');
+  w.eval(functions + model + panel + button + '\n window.qaPanel = {qaSection, loadQaItems, communityQaBtn, initCommunityQa, openLinkedStudyMaterial,loadQaSerials};');
+  w.deepDiveEntry.setAttribute('aria-controls', 'deep-dive-'+serial);
   const api = w.qaPanel;
   w.document.body.append(w.actions,api.qaSection);
   const entries = () => [...api.qaSection.querySelectorAll('article')];
@@ -66,9 +67,11 @@ test('one anonymous panel presents prepared, archived and explicitly Web-shared 
   e.prepared = [{question:'後の教材の質問',answer:'後の教材の回答',order:2},prepared];
   await api.loadQaItems();
   assert.equal(api.qaSection.querySelector('h3').textContent,'みんなのQ&A');
-  assert.deepEqual(entries().map(item => item.querySelector('.qa-origin').textContent),
+  assert.deepEqual(entries().map(item => item.querySelector('.qa-origin .sr-only').textContent),
     ['事前に自動生成','事前に自動生成','利用者の質問から生成','利用者の質問から生成']);
-  assert.deepEqual(entries().map(item => item.querySelector('h4 button').textContent),
+  assert.deepEqual(entries().map(item => item.querySelector('.qa-origin [aria-hidden]').textContent),
+    ['事前生成','事前生成','利用者の質問','利用者の質問']);
+  assert.deepEqual(entries().map(item => item.querySelector('.qa-field-label').textContent + item.querySelector('.qa-field-label').nextElementSibling.textContent),
     ['質問教材の質問','質問後の教材の質問','質問Webの質問','質問共有された質問']);
   assert.match(entries()[0].querySelector('.qa-meta').textContent,/仕組み/);
   assert.match(entries()[2].querySelector('.qa-meta').textContent,/Gemini 3.7 Flash/);
@@ -85,6 +88,29 @@ test('one anonymous panel presents prepared, archived and explicitly Web-shared 
   assert.deepEqual(calls.filter(x => x.options?.method === 'POST').map(x => x.path.pathname),['/ai/question_qa/view']);
   assert.ok(calls.filter(x => !x.options?.method).every(x => !x.options.headers && x.options.cache === 'no-store'));
   assert.ok(!calls.some(x => x.path.searchParams.get('collection') === 'all' || x.path.searchParams.get('collection') === 'community'));
+});
+
+test('new posts and legacy questions interleave with prepared sets by date; missing dates come last', async t => {
+  const {api, e, entries} = setup(t, {local:[{...archived,id:'undated',question:'日付なし'}]});
+  e.preparedDate = '2026-09-20T00:00:00Z';
+  e.prepared = [{...prepared,order:2,question:'教材2'}, {...prepared,order:1,question:'教材1'}];
+  e.archived = [{...archived,created_at:'2026-09-20 00:00:01'}];
+  e.shared = [{...shared,published_at:'2026-09-20T08:59:59+09:00'}, {...shared,id:'desktop-new',question:'新しい質問',published_at:'2026-09-21T10:00:00Z'}];
+  await api.loadQaItems();
+  assert.deepEqual(entries().map(el => el.querySelector('.qa-field-label').nextElementSibling.textContent),
+    ['新しい質問',archived.question,'教材1','教材2',shared.question,'日付なし']);
+});
+
+test('the adjacent read actions can open a specific saved deep dive directly', t => {
+  const {api,w} = setup(t,{url:'https://asv.example/?q='+serial+'#deep-dive'});
+  assert.equal(api.communityQaBtn.nextElementSibling,w.deepDiveEntry);
+  let opened=0;
+  w.deepDiveEntry.addEventListener('click',()=>opened++);
+  api.initCommunityQa();
+  api.openLinkedStudyMaterial(w.document.body,serial);
+  api.openLinkedStudyMaterial(w.document.body,serial);
+  assert.equal(opened,1);
+  assert.equal(w.document.activeElement,w.deepDiveEntry);
 });
 
 test('a wrongly scoped response or a withdrawn post never reappears from a cached question or delayed load', async t => {
@@ -147,13 +173,13 @@ test('single-question community links open and focus their matching panel exactl
   ]) {
     const {w,api} = setup(t,{url:'https://asv.example/' + path});
     api.initCommunityQa();
-    api.openLinkedCommunityQa(w.document.body,serial);
+    api.openLinkedStudyMaterial(w.document.body,serial);
     assert.equal(!api.qaSection.hidden,wanted,path);
     if (wanted) {
       assert.equal(w.document.activeElement,api.communityQaBtn);
       await new Promise(resolve => setImmediate(resolve));
       api.communityQaBtn.click();
-      api.openLinkedCommunityQa(w.document.body,serial);
+      api.openLinkedStudyMaterial(w.document.body,serial);
       assert.equal(api.qaSection.hidden,true);
     }
   }
