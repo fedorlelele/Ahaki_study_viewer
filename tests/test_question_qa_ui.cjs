@@ -70,13 +70,16 @@ test('one anonymous panel presents prepared, archived and explicitly Web-shared 
   assert.deepEqual(entries().map(item => item.querySelector('.qa-origin .sr-only').textContent),
     ['事前に自動生成','事前に自動生成','利用者の質問から生成','利用者の質問から生成']);
   assert.deepEqual(entries().map(item => item.querySelector('.qa-origin [aria-hidden]').textContent),
-    ['事前生成','事前生成','利用者の質問','利用者の質問']);
+    ['事前','事前','ユーザー','ユーザー']);
   assert.deepEqual(entries().map(item => item.querySelector('.qa-field-label').textContent + item.querySelector('.qa-field-label').nextElementSibling.textContent),
     ['質問教材の質問','質問後の教材の質問','質問Webの質問','質問共有された質問']);
   assert.match(entries()[0].querySelector('.qa-meta').textContent,/仕組み/);
   assert.match(entries()[2].querySelector('.qa-meta').textContent,/Gemini 3.7 Flash/);
   for (const entry of entries()) {
     const button = entry.querySelector('h4 button'), answer = entry.querySelector('.qa-answer');
+    const line = button.querySelector('.qa-question-line');
+    assert.equal(line.lastElementChild, line.querySelector('.qa-origin'));
+    assert.equal(line.lastElementChild.previousElementSibling, line.querySelector('.qa-field-label + span'));
     assert.equal(button.getAttribute('aria-controls'),answer.id);
     assert.equal(answer.hidden,true);
     button.click();

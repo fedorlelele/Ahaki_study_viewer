@@ -929,10 +929,14 @@
       body[data-font-scale="xlarge"] .qa-entry { font-size: 20px; }
       .qa-entry .qa-answer { color: var(--ink); font-size: inherit; }
       .qa-origin, .qa-field-label { font-size: .75em; font-weight: 600; color: var(--text-muted); }
-      .qa-origin { margin-inline-end: .55em; white-space: nowrap; }
+      .qa-origin {
+        display: inline-block; padding: .06em .42em;
+        border: 1px solid currentColor; border-radius: 999px;
+        font-size: .7em; line-height: 1.2; white-space: nowrap;
+      }
       .qa-question-heading { margin: var(--space-1) 0; font-size: 1em; }
       .qa-question-toggle {
-        display: flex; align-items: baseline; gap: var(--space-2); width: 100%;
+        display: flex; flex-wrap: wrap; align-items: baseline; gap: .2em var(--space-2); width: 100%;
         padding: var(--space-2); text-align: left; font: inherit; font-weight: 700;
         border: 1px solid var(--border-subtle); border-radius: var(--radius-sm);
         background: var(--surface-alt); color: var(--ink); cursor: pointer;
@@ -943,6 +947,7 @@
         border-width: 0 2px 2px 0; transform: rotate(45deg);
       }
       .qa-question-toggle[aria-expanded="true"]::after { transform: rotate(225deg); }
+      .qa-question-line { flex: 1 1 min-content; overflow-wrap: anywhere; }
       .qa-field-label { margin-inline-end: .45em; }
       .qa-entry .qa-answer .qa-field-label { display: block; line-height: 1.3; }
       .qa-model {
@@ -7929,7 +7934,7 @@
               origin.className = "qa-origin";
               const originShort = document.createElement("span");
               originShort.setAttribute("aria-hidden", "true");
-              originShort.textContent = item.prepared ? "事前生成" : "利用者の質問";
+              originShort.textContent = item.prepared ? "事前" : "ユーザー";
               const originSpoken = document.createElement("span");
               originSpoken.className = "sr-only";
               originSpoken.textContent = item.prepared ? "事前に自動生成" : "利用者の質問から生成";
@@ -7945,7 +7950,8 @@
               const qText = document.createElement("span");
               qText.textContent = item.question;
               const questionLine = document.createElement("span");
-              questionLine.append(origin, qLabel, qText);
+              questionLine.className = "qa-question-line";
+              questionLine.append(qLabel, qText, " ", origin);
               qBtn.appendChild(questionLine);
               heading.appendChild(qBtn);
               qBtn.setAttribute("aria-expanded", "false");
