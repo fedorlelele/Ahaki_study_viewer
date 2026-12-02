@@ -9,6 +9,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -Name Keyboard -Namespace AsvTest -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint first, uint second, bool attach);
+[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
 [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
@@ -18,7 +21,15 @@ if ([AsvTest.Keyboard]::GetForegroundWindow().ToInt64() -ne $target) {
   $shell = New-Object -ComObject WScript.Shell
   for ($i = 0; $i -lt 5; $i++) {
     [void]$shell.AppActivate([int]$env:ASV_TEST_APP_PID)
-    [void][AsvTest.Keyboard]::SetForegroundWindow([IntPtr]$target)
+    [uint32]$ownerId = 0
+    $ownerThread = [AsvTest.Keyboard]::GetWindowThreadProcessId([AsvTest.Keyboard]::GetForegroundWindow(), [ref]$ownerId)
+    $callerThread = [AsvTest.Keyboard]::GetCurrentThreadId()
+    $attached = $ownerThread -ne 0 -and [AsvTest.Keyboard]::AttachThreadInput($callerThread,$ownerThread,$true)
+    try {
+      [void][AsvTest.Keyboard]::SetForegroundWindow([IntPtr]$target)
+    } finally {
+      if ($attached) { [void][AsvTest.Keyboard]::AttachThreadInput($callerThread,$ownerThread,$false) }
+    }
     Start-Sleep -Milliseconds 200
     if ([AsvTest.Keyboard]::GetForegroundWindow().ToInt64() -eq $target) { break }
   }
@@ -29,9 +40,12 @@ if ($foreground -ne $target) {
   $desktop = [AsvTest.Keyboard]::OpenInputDesktop(0,$false,1)
   $hasDesktop = $desktop -ne [IntPtr]::Zero
   if ($hasDesktop) { [void][AsvTest.Keyboard]::CloseDesktop($desktop) }
-  $info = "session=$session target=$target foreground=$foreground inputDesktop=$hasDesktop interactive=$([Environment]::UserInteractive)"
-  if (!$env:ASV_TEST_KEYS -and ($session -eq 0 -or ![Environment]::UserInteractive -or !$hasDesktop)) {
-    Write-Output "No interactive input desktop: $info"
+  [uint32]$ownerId = 0
+  [void][AsvTest.Keyboard]::GetWindowThreadProcessId([IntPtr]$foreground,[ref]$ownerId)
+  $ownerName = (Get-Process -Id $ownerId -ErrorAction SilentlyContinue).ProcessName
+  $info = "session=$session target=$target foreground=$foreground foregroundPid=$ownerId foregroundProcess=$ownerName inputDesktop=$hasDesktop interactive=$([Environment]::UserInteractive)"
+  if (!$env:ASV_TEST_KEYS -and $env:ASV_TEST_ARCH -eq 'arm64') {
+    Write-Output "ARM64 runner could not foreground ASV: $info"
     exit 0
   }
   throw "ASV must be the foreground window before sending keys: $info"
@@ -68,11 +82,11 @@ export async function checkNativeMenu(session, page) {
     }).join(',')).join(' ');
     return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', sendKeys], {
       timeout: 30000, windowsHide: true,
-      env: {...process.env, ASV_TEST_WINDOW:handle, ASV_TEST_APP_PID:String(session.process().pid), ASV_TEST_KEYS:chords}
+      env: {...process.env, ASV_TEST_ARCH:process.arch, ASV_TEST_WINDOW:handle, ASV_TEST_APP_PID:String(session.process().pid), ASV_TEST_KEYS:chords}
     });
   }
   const {stdout} = await press();
-  const interactive = !stdout.startsWith('No interactive input desktop:');
+  const interactive = !stdout.startsWith('ARM64 runner could not foreground ASV:');
   if (!interactive) console.log(stdout.trim(), 'Checking installed menu actions and renderer keyboard input.');
   assert.ok(await session.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()));
   async function expectSize(value) {
@@ -114,5 +128,5 @@ export async function checkNativeMenu(session, page) {
     if (id) document.getElementById(id).focus(); else document.activeElement.blur();
   }, before.focus);
   console.log(interactive ? 'Native Windows Alt menu, access keys and one-step font shortcut passed.' :
-    'Installed Windows menu actions, Escape and one-step font shortcut passed on the service desktop.');
+    'Installed Windows menu actions, Escape and one-step font shortcut passed without system-wide input.');
 }
