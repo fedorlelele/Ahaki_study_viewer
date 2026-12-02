@@ -43,9 +43,12 @@ struct StudyWindow: View {
                 studyContent
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 if chatVisible, let problem = model.current {
+                    // Keep the problem visible; use the remaining width for large text or a dragged divider.
+                    let availableWidth = max(280, geometry.size.width - 322)
                     StudyChatSidebar(problem: problem, focusRequest: chatFocusRequest, close: closeChat)
-                        .frame(minWidth: min(355, max(280, geometry.size.width * 0.38)), idealWidth: 380,
-                               maxWidth: max(380, geometry.size.width * 0.53),
+                        .frame(minWidth: min(availableWidth, max(300, settings.size * 14)),
+                               idealWidth: min(availableWidth, max(380, settings.size * 17)),
+                               maxWidth: availableWidth,
                                maxHeight: .infinity)
                 }
             }
@@ -54,6 +57,9 @@ struct StudyWindow: View {
             }
             .onChange(of: geometry.size.width) { old, width in
                 if chatVisible, old >= threeColumnWidth, width < threeColumnWidth { makeRoomForChat(width: width) }
+            }
+            .onChange(of: settings.size) { _, _ in
+                if chatVisible { makeRoomForChat(width: geometry.size.width) }
             }
         }
         .navigationTitle("Ahaki Study Viewer")
@@ -249,7 +255,7 @@ struct StudyWindow: View {
         }
     }
     // Leave room for both the question and the conversation at the chosen reading size.
-    private var threeColumnWidth: CGFloat { 310 + 355 + max(410, settings.size * 18) }
+    private var threeColumnWidth: CGFloat { 310 + max(380, settings.size * 17) + max(410, settings.size * 18) }
 
     private func makeRoomForChat(width: CGFloat) {
         if width < threeColumnWidth, columns != .detailOnly {

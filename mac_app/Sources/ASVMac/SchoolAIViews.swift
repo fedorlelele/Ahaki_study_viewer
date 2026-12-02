@@ -151,26 +151,29 @@ struct TurnSharingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             switch school.sharing[turn.id] {
-            case .some(.none): Text("このやり取りからのQ&A登録はありません。")
+            case .some(.none): EmptyView()
             case .working: ProgressView("Q&A候補を作成中").controlSize(.small)
             case .failed(let reason):
                 Text(reason)
                 Button("Q&A候補の作成を再試行") { makeCandidate() }
             case .pending(let item):
-                Text("みんなのQ&Aへの登録候補").bold().accessibilityAddTraits(.isHeader)
-                if item.web_share_revision != nil {
-                    Text("承認すると、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
-                } else {
-                    Text("承認すると、ログインしていない人を含め、Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
+                DisclosureGroup("みんなのQ&Aへの登録候補を確認", isExpanded: $reviewing) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        if item.web_share_revision != nil {
+                            Text("承認すると、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
+                        } else {
+                            Text("承認すると、ログインしていない人を含め、Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
+                        }
+                        QAContent(item: item)
+                        HStack {
+                            Button("この内容で登録する") { decide(item, "approve") }
+                            Button("見送る") { decide(item, "dismiss") }
+                        }.disabled(working)
+                    }
                 }
-                QAContent(item: item)
-                HStack {
-                    Button("この内容で登録する") { decide(item, "approve") }
-                    Button("見送る") { decide(item, "dismiss") }
-                }.disabled(working)
+                .disclosureGroupStyle(FullWidthDisclosureStyle())
             case .published(let item):
-                Text("みんなのQ&Aに登録しました。")
-                DisclosureGroup("登録内容を見る", isExpanded: $reviewing) { QAContent(item: item) }
+                DisclosureGroup("みんなのQ&Aに登録済み", isExpanded: $reviewing) { QAContent(item: item) }
                     .disclosureGroupStyle(FullWidthDisclosureStyle())
             case nil:
                 EmptyView()

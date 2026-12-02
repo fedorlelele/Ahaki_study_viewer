@@ -16,6 +16,11 @@ private actor SchoolWorkerFixture {
     var schoolWeb: Bool?
     var personalWeb: Bool?
     var chatWeb: [String?] = []
+    var answer = "学校の回答"
+    var holdAnswer = false
+    var resumeAnswer: CheckedContinuation<Void, Never>?
+    func setAnswer(_ value: String, hold: Bool = false) { answer = value; holdAnswer = hold }
+    func deliverAnswer() { holdAnswer = false; resumeAnswer?.resume(); resumeAnswer = nil }
     var candidateWeb: [String?] = []
     var decisionWeb: [String?] = []
     var legacy = false
@@ -63,7 +68,7 @@ private actor SchoolWorkerFixture {
     var denyPublicBearer = false
     func disableMember() { denyPublicBearer = true }
 
-    func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+    func handle(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
         let body = try request.httpBody.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let payload: [String: Any]
@@ -142,6 +147,7 @@ private actor SchoolWorkerFixture {
             provider = try XCTUnwrap(body?["provider"] as? String)
             payload = ["preferred_provider": provider]
         case "/desktop-ai/chat":
+            if holdAnswer { await withCheckedContinuation { resumeAnswer = $0 } }
             chatWeb.append(body?["web_share_revision"] as? String)
             let history = try XCTUnwrap(body?["messages"] as? [[String: String]])
             XCTAssertEqual(history.last?["role"], "user")
@@ -154,7 +160,7 @@ private actor SchoolWorkerFixture {
             candidates.append("school")
             var published = item
             published["web_share_revision"] = body?["web_share_revision"] as? String
-            payload = ["answer": "学校の回答", "receipt": "receipt", "candidate": ["status": "published", "item": published]]
+            payload = ["answer": answer, "receipt": "receipt", "candidate": ["status": "published", "item": published]]
         case "/desktop-ai/settings":
             let webShare = body?["web_share"] as? Bool
             if body?["source"] as? String == "personal" {
@@ -239,6 +245,87 @@ private actor SchoolWorkerFixture {
             view.layoutSubtreeIfNeeded()
             XCTAssertGreaterThanOrEqual(view.fittingSize.width, 420)
             XCTAssertGreaterThanOrEqual(view.fittingSize.height, 340)
+        }
+    }
+
+    func testSidebarReservesRoomForLargeTextAndShowsTheStartOfANewLongAnswer() async throws {
+        _ = NSApplication.shared
+        let (school, worker) = setup()
+        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+        await school.saveMode(.auto, for: .school)
+        await worker.setAnswer(Array(repeating: "ここから続く長い回答です。", count: 80).joined(separator: "\n\n"))
+        var account = ChatProfile(clientID: "layout")
+        account.tokens = OAuthTokens(access: "fixture", refresh: nil, idToken: nil,
+                                     scopes: [OpenAIConnection.sharingScope], expires: .distantFuture)
+        var vault = ChatVault()
+        vault.save(account)
+        let chat = StudyChat(loadVault: { vault }, saveVault: { _ in }, inferenceSession: .shared)
+        let problem = try JSONDecoder().decode(ExamQuestion.self, from: Data(
+            #"{"serial":"A01-001","exam_type":"A","exam_session":1,"subject":"生理学","stem":"問題","choices":["選択肢"],"answer_index":1}"#.utf8))
+        let settings = Preferences(defaults: try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString)))
+        let speech = Narrator()
+        func scrollViews(_ root: NSView) -> [NSScrollView] {
+            root.subviews.flatMap { child in
+                (child as? NSScrollView).map { [$0] } ?? scrollViews(child)
+            }
+        }
+        for (size, spacing, width, height) in [(20.0, 5.0, 380.0, 640.0), (40, 18, 358, 440)] {
+            settings.size = size
+            settings.spacing = spacing
+            for useSchool in [false, true] {
+                await school.selectSchool(useSchool)
+                let view = StudyChatSidebar(problem: problem, focusRequest: 0, close: {})
+                    .environmentObject(school).environmentObject(chat).environmentObject(settings).environmentObject(speech)
+                    .frame(width: width, height: height)
+                let host = NSHostingView(rootView: view)
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                window.orderBack(nil)
+                defer { window.orderOut(nil) }
+                host.layoutSubtreeIfNeeded()
+                let scrolls = scrollViews(host)
+                let transcript = try XCTUnwrap(scrolls.first { !($0.documentView is PromptTextView) })
+                let editor = try XCTUnwrap(scrolls.first { $0.documentView is PromptTextView })
+                XCTAssertGreaterThanOrEqual(transcript.contentSize.height, height * 0.67)
+                XCTAssertGreaterThan(editor.contentSize.width, size * 4)
+                if useSchool && size == 40 {
+                    school.setDraft("理由を教えてください", problem.id)
+                    school.send(problem.id, context: "本文")
+                    for _ in 0..<100 where school.turns(problem.id).last?.state != .complete {
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(120))
+                    XCTAssertGreaterThan(transcript.documentView?.frame.height ?? 0, transcript.contentSize.height * 3)
+                    XCTAssertLessThan(transcript.contentView.bounds.minY, transcript.contentSize.height)
+
+                    // Read the earlier answer while a second response is pending.
+                    await worker.setAnswer("続きの回答", hold: true)
+                    school.setDraft("続けて質問", problem.id)
+                    school.send(problem.id, context: "本文")
+                    for _ in 0..<30 where transcript.contentView.bounds.minY < transcript.contentSize.height {
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    XCTAssertGreaterThan(transcript.contentView.bounds.minY, transcript.contentSize.height)
+                    let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                                       wheelCount: 1, wheel1: 18_000, wheel2: 0, wheel3: 0))
+                    transcript.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+                    for _ in 0..<100 where transcript.contentView.bounds.minY > transcript.contentSize.height {
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                    XCTAssertLessThan(transcript.contentView.bounds.minY, transcript.contentSize.height, "前の回答へスクロール可能")
+                    await worker.deliverAnswer()
+                    for _ in 0..<160 where school.turns(problem.id).last?.state != .complete {
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    XCTAssertEqual(school.turns(problem.id).last?.answer, "続きの回答")
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(50))
+                    XCTAssertLessThan(transcript.contentView.bounds.minY, transcript.contentSize.height)
+                }
+                print("Chat layout: provider=\(useSchool ? "school" : "personal") font=\(size) pane=\(width)x\(height) transcript=\(transcript.contentSize) top=\(transcript.contentView.bounds.minY)")
+            }
         }
     }
 
