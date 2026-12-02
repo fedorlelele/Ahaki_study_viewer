@@ -19,6 +19,9 @@ function fn(name, functionName){
   }
   throw new Error(`missing end: ${functionName}`);
 }
+function schoolChatControls(element) {
+ return {schoolChatPanel:null, simpleSchoolChat:element(), resultSchoolChat:element(), simpleQuestionQa:element()};
+}
 function addFunctions(context, name, names){for(const item of names)vm.runInContext(fn(name,item),context);}
 function dom(){
  const document={activeElement:null};
@@ -54,7 +57,7 @@ test('simple study discards reversed requests and grades its displayed question 
  const {document,element}=dom();const waits={};const records=[];
  const a={serial:'A01-001',stem:'問題A',choices:['A1','A2'],answer_indices:[1]};
  const b={serial:'A01-002',stem:'問題B',choices:['B1','B2'],answer_indices:[2]};
- const ctx=vm.createContext({document,AhakiQuestions:Q,questionRenderGuard:Q.createRenderGuard(),state:{filtered:[a,b],currentIndex:0,sessionResults:[]},ensureOverridesLoaded:([serial])=>new Promise(resolve=>waits[serial]=resolve),applyOverridesToQuestion:q=>q,formatExamTypeLabel:()=>'',announce(){},saveSimpleSession(){},setResultButtonsEnabled(){},markAnswered:(q,selected,isCorrect)=>records.push({serial:q.serial,selected,isCorrect}),getAnonId:()=>'',supabaseClient:null,setTimeout(){}});
+ const ctx=vm.createContext({document,...schoolChatControls(element),AhakiQuestions:Q,questionRenderGuard:Q.createRenderGuard(),state:{filtered:[a,b],currentIndex:0,sessionResults:[]},ensureOverridesLoaded:([serial])=>new Promise(resolve=>waits[serial]=resolve),applyOverridesToQuestion:q=>q,formatExamTypeLabel:()=>'',announce(){},saveSimpleSession(){},setResultButtonsEnabled(){},markAnswered:(q,selected,isCorrect)=>records.push({serial:q.serial,selected,isCorrect}),getAnonId:()=>'',supabaseClient:null,setTimeout(){}});
  for(const name of ['status','resultOverlay','resultText','resultStatus','resultBack','resultNext','questionSection','choices','progressIndicator','metaText','meta','caseText','stem','jumpSerial','confirmBtn'])ctx[name]=element();
  addFunctions(ctx,'simple.html',['renderQuestion','showResult','getAnswerIndices','isAnswerCorrect','formatAnswerLabel']);
  const first=ctx.renderQuestion();ctx.state.currentIndex=1;const second=ctx.renderQuestion();
@@ -67,7 +70,7 @@ test('simple study discards reversed requests and grades its displayed question 
 });
 test('returning to the top invalidates an unfinished simple-study response', async () => {
  const {document,element}=dom();let release;
- const ctx=vm.createContext({document,AhakiQuestions:Q,questionRenderGuard:Q.createRenderGuard(),state:{filtered:[{serial:'A01-001'}],currentIndex:0,sessionResults:[]},ensureOverridesLoaded:()=>new Promise(r=>release=r),applyOverridesToQuestion:q=>q,shouldConfirmTopReset:()=>false,setStatus(){},showStep(){},updateState(){},updateResumeControls(){}});
+ const ctx=vm.createContext({document,...schoolChatControls(element),AhakiQuestions:Q,questionRenderGuard:Q.createRenderGuard(),state:{filtered:[{serial:'A01-001'}],currentIndex:0,sessionResults:[]},ensureOverridesLoaded:()=>new Promise(r=>release=r),applyOverridesToQuestion:q=>q,shouldConfirmTopReset:()=>false,setStatus(){},showStep(){},updateState(){},updateResumeControls(){}});
  for(const name of ['confirmBtn','questionSection','summarySection','confirmOverlay','resultOverlay','topConfirmOverlay','subjectSelect','examTypeSelect','subtopicSelect','keywordInput','status'])ctx[name]=element();
  addFunctions(ctx,'simple.html',['renderQuestion','resetToTop']);
  const pending=ctx.renderQuestion();ctx.resetToTop({skipConfirm:true});release();await pending;
@@ -99,6 +102,20 @@ test('print export uses the current filter for its filename, summary, and questi
  ctx.downloadCurrentTxt();
  assert.deepEqual(saved,{filename:'A01-002_.txt',text:{title:'A01-002',serials:['A01-002'],explanation:true,summary:'A01-002'}});
 });
+test('tag study links the selected related problem to its school chat', () => {
+ const {JSDOM}=require('jsdom');
+ const ctx=vm.createContext({getRelatedSerialsForTag:()=>['A06-048','A10-002','旧形式'],escapeHtmlForMarkdown:x=>x});
+ addFunctions(ctx,'tag_study.html',['renderRelatedSerials']);
+ const page=new JSDOM(ctx.renderRelatedSerials('臨床医学'),{url:'https://asv.test/web_app/tag_study.html'});
+ try {
+   const select=page.window.document.querySelector('#schoolChatSerial');
+   assert.deepEqual(Array.from(select.options,option=>option.value),['A06-048','A10-002']);
+   assert.equal(page.window.document.querySelector('#tagSchoolChatLink').href,'https://asv.test/web_app/index.html?q=A06-048#school-chat');
+   ctx.getRelatedSerialsForTag=()=>[];
+   assert.doesNotMatch(ctx.renderRelatedSerials('臨床医学'),/school-chat/);
+ } finally {page.window.close();}
+});
+
 test('tag candidates have one Tab entry per 30-result page and keyboard paging', () => {
  const {document,element}=dom();const elements={resultList:element(),searchMeta:element(),resultPagination:element()};document.getElementById=id=>elements[id];
  const ctx=vm.createContext({document,state:{selectedTag:'',searchResultPage:0},announce(){},trackAnalyticsEvent(){},escapeHtmlForMarkdown:x=>x,selectTag(){},getSearchTerms:()=>[],describeSingleHit:()=>''});
@@ -121,7 +138,7 @@ test('retries of one progress answer reuse its event ID and intentional re-answe
 test('top reset and a new search clear old live-region feedback including queued announcements', () => {
  const {document,element}=dom();const live=element();document.getElementById=()=>live;
  const timers=new Map();let timerId=0;
- const ctx=vm.createContext({document,state:{filtered:[],sessionResults:[]},questionRenderGuard:Q.createRenderGuard(),shouldConfirmTopReset:()=>false,showStep(){},updateState(){},updateResumeControls(){},clearSavedSession(){},trackSimpleSearchSubmitted(){},filterQuestions(){},renderQuestion(){},setTimeout:callback=>{const id=++timerId;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id)});
+ const ctx=vm.createContext({document,...schoolChatControls(element),state:{filtered:[],sessionResults:[]},questionRenderGuard:Q.createRenderGuard(),shouldConfirmTopReset:()=>false,showStep(){},updateState(){},updateResumeControls(){},clearSavedSession(){},trackSimpleSearchSubmitted(){},filterQuestions(){},renderQuestion(){},setTimeout:callback=>{const id=++timerId;timers.set(id,callback);return id;},clearTimeout:id=>timers.delete(id)});
  for(const name of ['confirmBtn','questionSection','summarySection','confirmOverlay','resultOverlay','topConfirmOverlay','subjectSelect','examTypeSelect','subtopicSelect','keywordInput','status'])ctx[name]=element();
  addFunctions(ctx,'simple.html',['announce','setStatus','resetToTop','beginCurrentSearch']);
  ctx.setStatus('不正解です。正解は1です');

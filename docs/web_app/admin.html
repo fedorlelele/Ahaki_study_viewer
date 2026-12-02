@@ -101,13 +101,13 @@
       </div>
 
       <section class="card" id="desktopUsagePanel" aria-labelledby="desktopUsageHeading" hidden>
-        <h2 id="desktopUsageHeading">デスクトップAIの利用状況</h2>
+        <h2 id="desktopUsageHeading">学校AIの利用状況</h2>
         <form class="row" id="usageRange">
           <label>開始日（UTC） <input type="date" id="usageFrom" required /></label>
           <label>終了日（UTC） <input type="date" id="usageTo" required /></label>
           <button type="submit">この期間で集計</button>
         </form>
-        <p>学校負担のAPIを集計します。候補作成には個人のChatGPTから「やさしいQ&amp;A」を作った分も含みます。</p>
+        <p>Web・Mac・Windows版の学校AIへの質問と、学校負担で作成した「みんなのQ&amp;A」の候補を利用者別に集計します。</p>
         <p id="usageSummary" role="status"></p>
         <div id="usageTableWrap" hidden>
           <table>

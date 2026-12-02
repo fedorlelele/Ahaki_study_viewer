@@ -19,7 +19,7 @@ function setup(extra = {}) {
   const ranges = [
     ['      function formatDeepDiveLabel(', '      function buildExplanationAiReviewButton('],
     ['      function normalizeExplanationStatus(', '      function getAnswerIndices('],
-    ['      function formatQaModelName(', '      function getQaDraftActorId(']
+    ['      function formatQaModelName(', '      function getQaLikedStorageKey(']
   ];
   for (const [start, end] of ranges) vm.runInContext(html.slice(html.indexOf(start), html.indexOf(end)), ctx);
   return { ctx, elements, document };

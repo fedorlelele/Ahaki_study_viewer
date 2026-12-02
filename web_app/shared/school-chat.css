@@ -1,0 +1,58 @@
+/* The problem stays readable alongside the conversation on wide screens. */
+body.asv-school-chat-open {
+  --asv-chat-width: clamp(22rem, 35vw, 36rem);
+  padding-inline-end: var(--asv-chat-width);
+}
+body.asv-school-chat-open .top-nav { inset-inline-end: var(--asv-chat-width); }
+body.asv-school-chat-open .back-to-top { right: calc(var(--asv-chat-width) + 1rem); }
+.asv-school-chat {
+  position: fixed; inset: 0 0 0 auto; z-index: 1200; width: var(--asv-chat-width);
+  box-sizing: border-box; display: flex; flex-direction: column;
+  background: var(--surface, #fff); color: var(--ink, #17212b);
+  border-inline-start: 2px solid var(--border-control, #657080);
+  font-family: inherit; font-size: inherit; line-height: 1.6; overflow-wrap: anywhere;
+}
+.asv-school-chat *, .asv-school-chat *::before, .asv-school-chat *::after { box-sizing: border-box; }
+.asv-school-chat[hidden], .asv-school-chat [hidden] { display: none !important; }
+.asv-school-chat .sc-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: .75em 1em; border-bottom: 1px solid var(--border-control, #657080); }
+.asv-school-chat h2, .asv-school-chat h3, .asv-school-chat h4, .asv-school-chat p { margin: 0; }
+.asv-school-chat h2 { font-size: 1.2em; }
+.asv-school-chat h3, .asv-school-chat h4 { font-size: 1em; }
+.asv-school-chat .sc-problem, .asv-school-chat .sc-help { color: var(--text-muted, #485464); }
+.asv-school-chat .sc-content { flex: 1; min-height: 0; overflow: auto; padding: .85em 1em; scrollbar-gutter: stable; }
+.asv-school-chat :is(button, input, textarea) {
+  font: inherit; line-height: 1.4; border: 1px solid var(--border-control, #657080); border-radius: .35em;
+  background: var(--surface, #fff); color: var(--ink, #17212b);
+}
+.asv-school-chat input:not([type=checkbox]), .asv-school-chat textarea { width: 100%; padding: .45em .55em; }
+.asv-school-chat button { padding: .4em .7em; cursor: pointer; min-height: 2.3em; }
+.asv-school-chat button.sc-primary { color: #fff; background: var(--accent, #0b5cab); border-color: var(--accent, #0b5cab); }
+.asv-school-chat button:disabled { opacity: .58; cursor: default; }
+.asv-school-chat :focus-visible { outline: 3px solid var(--accent, #0b5cab); outline-offset: 2px; }
+.asv-school-chat :is(details, .sc-auth) { border: 1px solid var(--border-control, #657080); padding: .6em .7em; border-radius: .4em; }
+.asv-school-chat summary { font-weight: 650; cursor: pointer; }
+.asv-school-chat .sc-stack { display: grid; gap: .6em; }
+.asv-school-chat details .sc-stack { margin-top: .6em; }
+.asv-school-chat :is(.sc-checkbox,.sc-buttons) { display: flex; align-items: baseline; gap: .45em; flex-wrap: wrap; }
+.asv-school-chat .sc-checkbox { display: grid; grid-template-columns: auto 1fr; }
+.asv-school-chat .sc-checkbox input { width: 1.1em; height: 1.1em; }
+.asv-school-chat .sc-status { margin-block: .6em; }
+.asv-school-chat .sc-turn { margin-top: .9em; }
+.asv-school-chat .sc-question { background: var(--accent-soft, #e6f1fb); padding: .55em .75em; border-radius: .45em; }
+.asv-school-chat .sc-question p { white-space: pre-wrap; }
+.asv-school-chat .sc-response { border-inline-start: 3px solid var(--border-control, #657080); margin-top: .65em; padding-inline-start: .75em; }
+.asv-school-chat .markdown-body { text-align: start; overflow-wrap: anywhere; }
+.asv-school-chat .markdown-body :is(p, ul, ol, pre, blockquote, table) { margin-block: .45em; }
+.asv-school-chat .markdown-body pre, .asv-school-chat .markdown-table-scroll { max-width: 100%; overflow-x: auto; }
+.asv-school-chat .sc-publication { font-size: .92em; margin-top: .65em; }
+.asv-school-chat .sc-compose { padding: .65em 1em max(.7em, env(safe-area-inset-bottom)); border-top: 1px solid var(--border-control, #657080); overflow-y: auto; max-height: 48%; }
+.asv-school-chat .sc-compose label { display: block; font-weight: 650; }
+.asv-school-chat textarea { display: block; resize: vertical; max-height: 28vh; min-height: 2.7em; }
+.asv-school-chat .sc-compose .sc-buttons { margin-top: .4em; justify-content: space-between; }
+body[data-font-scale=large] .asv-school-chat { font-size: 18px; }
+body[data-font-scale=xlarge] .asv-school-chat { font-size: 20px; }
+@media (max-width: 800px) {
+  body.asv-school-chat-open { padding-inline-end: 0; overflow: hidden; }
+  .asv-school-chat { width: 100%; height: 100%; height: 100dvh; border: 0; }
+}
+@media print { .asv-school-chat { display: none !important; } body.asv-school-chat-open { padding-inline-end: 0; } }

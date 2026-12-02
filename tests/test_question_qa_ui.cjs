@@ -1,158 +1,160 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const vm = require('node:vm');
+const {JSDOM} = require('jsdom');
 
 const html = fs.readFileSync('web_app/index.html', 'utf8');
-const qaStart = html.indexOf('          const qaSection = document.createElement("div");');
-const qaEnd = html.indexOf('          const actions = document.createElement("div");', qaStart);
-const qaSource = html.slice(qaStart, qaEnd);
-const modelSource = html.slice(html.indexOf('      function formatQaModelName('), html.indexOf('      function getQaDraftActorId('));
+function part(start, end) {
+  const first = html.indexOf(start);
+  const last = html.indexOf(end, first + start.length);
+  assert.ok(first >= 0 && last >= 0);
+  return html.slice(first, last);
+}
+const functions = part('      async function loadQaSerials()', '      function loadUserReadme()');
+const model = part('      function formatQaModelName(model)', '\n      }') + '\n      }';
+const panel = part('          const qaSection = document.createElement("section");', '          qaSection.addEventListener("asv:reload-qa",') +
+  part('          qaSection.addEventListener("asv:reload-qa",', '          });') + '          });';
+const button = part('          const communityQaBtn =', '          actions.appendChild(communityQaBtn);') + '          actions.appendChild(communityQaBtn);';
+const serial = 'A01-001';
+const prepared = {question:'教材の質問', answer:'教材の回答', order:1, focus:'仕組み'};
+const archived = {id:'legacy', question:'Webの質問', answer:'Webの回答', model:'gemini-3.7-flash', view_count:5, like_count:2};
+const shared = {id:'desktop-abc', question:'共有された質問', answer:'共有された回答'};
+const ok = data => ({ok:true, json:async () => data});
 
-function setup({ draft = '', fetch, session } = {}) {
-  const elements = [];
-  const document = { activeElement: null };
-  document.createElement = (tag) => {
-    const element = {
-      tagName: tag, children: [], attrs: {}, listeners: {}, hidden: false, disabled: false, value: '',
-      appendChild(child) { this.children.push(child); return child; },
-      setAttribute(name, value) { this.attrs[name] = String(value); },
-      addEventListener(name, fn) { this.listeners[name] = fn; },
-      focus() { document.activeElement = this; },
-      querySelectorAll(selector) { return this.children.flatMap(child => [...(child.tagName === selector ? [child] : []), ...child.querySelectorAll(selector)]); },
-      set textContent(value) { this.text = value; this.children = []; },
-      get textContent() { return this.text || ''; }
-    };
-    elements.push(element);
-    return element;
-  };
-  const drafts = [];
-  const context = vm.createContext({
-    document, q: { serial: 'A01-001', stem: '問題', choices: ['1', '2'] }, menuPanels: [],
-    state: { aiPublicGeneration: true, qaLiked: new Set(), qaViewed: new Set() },
-    window: { AI_API_BASE: 'https://worker.example.test' },
-    canUseAiGeneration: () => true, canUseTts: () => false,
-    getQaDraft: () => draft, setQaDraft: (_serial, value) => drafts.push(value), clearQaDraft: () => drafts.push(''),
-    getQaLikeKey: (_serial, item) => item.id || item.question,
-    getQaViewKey: (_serial, item) => item.id || item.question,
-    renderMarkdownToElement: (element, text) => { element.textContent = text; },
-    formatAnswerLabel: () => '1', expText: '解説',
-    supabaseClient: session ? { auth: { getSession: session } } : null,
-    isRoleAtLeast: () => false, announceStatusNow() {}, trackAnalyticsEvent() {},
-    fetch: fetch || (async () => ({ ok: true, json: async () => ({ items: [] }) }))
-  });
-  vm.runInContext(`${modelSource}\n${qaSource}\nthis.qa = { qaSection, loadQaItems, renderQaItems };`, context);
-  return {
-    context, elements, document, drafts,
-    input: elements.find(element => element.tagName === 'textarea'),
-    send: elements.find(element => element.textContent === 'AIに質問する'),
-    status: elements.find(element => element.attrs.role === 'status')
-  };
+function setup(t, {url = 'https://asv.example/index.html', local = [], handler} = {}) {
+  const dom = new JSDOM('<body><main></main></body>', {url, runScripts:'outside-only'});
+  const w = dom.window;
+  t.after(() => w.close());
+  const calls = [];
+  const e = {prepared:[prepared], archived:[archived], shared:[shared], collection:'web-community',
+    index:{serials:[serial],latest_by_serial:{[serial]:'2026-12-02'}}, state:{qaLiked:new Set(), qaViewed:new Set(),
+      qaIndexGeneration:0,localQaLatestBySerial:{},pendingCommunitySerial:''}};
+  Object.assign(w, {AI_API_BASE:'https://worker.example', state:e.state, q:{serial,qa_list:local}, menuPanels:[],
+    actions:w.document.createElement('div'),
+    setActionButtonLabel:(btn, _icon, label) => { btn.textContent = label; },
+    toggleMenuPanel:async (region, load) => {
+      region.hidden = !region.hidden;
+      region.toggleButton.setAttribute('aria-expanded',String(!region.hidden));
+      if (!region.hidden) await load();
+    },
+    canUseTts:() => false, getQaLikeKey:(_serial, item) => item.id, getQaViewKey:(_serial, item) => item.id,
+    renderMarkdownToElement:(elem, value) => { elem.textContent = value; },
+    fetch:async (url, options) => {
+      const path = new URL(url);
+      calls.push({path, options});
+      if (handler) {
+        const result = handler(path, options);
+        if (result) return result;
+      }
+      if (path.pathname === '/ai/question_beginner_qa') return ok({item:{items:e.prepared}});
+      if (path.pathname === '/ai/question_qa') return ok({items:e.archived});
+      if (path.pathname === '/ai/question_qa_index') return ok(e.index);
+      if (path.pathname === '/desktop-ai/qa') return ok({collection:e.collection,items:e.shared});
+      if (path.pathname === '/ai/question_qa/view') return ok({});
+      throw new Error('Unexpected request ' + path);
+    }});
+  w.eval(functions + model + panel + button + '\n window.qaPanel = {qaSection, loadQaItems, communityQaBtn, initCommunityQa, openLinkedCommunityQa,loadQaSerials};');
+  const api = w.qaPanel;
+  w.document.body.append(w.actions,api.qaSection);
+  const entries = () => [...api.qaSection.querySelectorAll('article')];
+  const changed = id => w.dispatchEvent(new w.CustomEvent('asv:question-qa-changed', {detail:{serial:id}}));
+  return {w, api, entries, e, calls, changed};
 }
 
-test('Q&A distinguishes actual model IDs from the Gemini 3 Flash legacy default', () => {
-  const { context, elements } = setup();
-  for (const [model, expected] of [[undefined, 'Gemini 3 Flash'], ['Gemini3Flash', 'Gemini 3 Flash'], ['gemini-3-flash-preview', 'Gemini 3 Flash'], ['models/gemini-3.8-flash', 'Gemini 3.8 Flash'], ['gemini-3.7-flash', 'Gemini 3.7 Flash']]) {
-    assert.equal(context.formatQaModelName(model), expected);
+test('one anonymous panel presents prepared, archived and explicitly Web-shared Q&A with origin, question and answer labels', async t => {
+  const {api,e,entries,calls} = setup(t, {local:[archived]});
+  e.prepared = [{question:'後の教材の質問',answer:'後の教材の回答',order:2},prepared];
+  await api.loadQaItems();
+  assert.equal(api.qaSection.querySelector('h3').textContent,'みんなのQ&A');
+  assert.deepEqual(entries().map(item => item.querySelector('.qa-origin').textContent),
+    ['事前に自動生成','事前に自動生成','利用者の質問から生成','利用者の質問から生成']);
+  assert.deepEqual(entries().map(item => item.querySelector('h4 button').textContent),
+    ['質問教材の質問','質問後の教材の質問','質問Webの質問','質問共有された質問']);
+  assert.match(entries()[0].querySelector('.qa-meta').textContent,/仕組み/);
+  assert.match(entries()[2].querySelector('.qa-meta').textContent,/Gemini 3.7 Flash/);
+  for (const entry of entries()) {
+    const button = entry.querySelector('h4 button'), answer = entry.querySelector('.qa-answer');
+    assert.equal(button.getAttribute('aria-controls'),answer.id);
+    assert.equal(answer.hidden,true);
+    button.click();
+    assert.equal(button.getAttribute('aria-expanded'),'true');
+    assert.equal(answer.hidden,false);
+    assert.equal(answer.querySelector('strong').textContent,'回答');
   }
-  context.qa.renderQaItems([{ question: '旧質問', answer: '旧回答' }, { question: '新質問', answer: '新回答', model: 'gemini-3.7-flash' }]);
-  assert.ok(elements.some(element => element.textContent === '回答モデル: Gemini 3 Flash'));
-  assert.ok(elements.some(element => element.textContent === '回答モデル: Gemini 3.7 Flash'));
+  assert.equal(entries()[3].querySelector('.qa-answer div').textContent,shared.answer);
+  assert.deepEqual(calls.filter(x => x.options?.method === 'POST').map(x => x.path.pathname),['/ai/question_qa/view']);
+  assert.ok(calls.filter(x => !x.options?.method).every(x => !x.options.headers && x.options.cache === 'no-store'));
+  assert.ok(!calls.some(x => x.path.searchParams.get('collection') === 'all' || x.path.searchParams.get('collection') === 'community'));
 });
 
-test('a suggestion fills a draft without spending a generation request', () => {
-  let requests = 0;
-  const ui = setup({ fetch: async () => { requests++; } });
-  assert.equal(ui.input.hidden, false);
-  assert.equal(ui.send.disabled, true);
-  ui.elements.find(element => element.textContent === '選択肢の違い').listeners.click();
-  assert.match(ui.input.value, /各選択肢の違い/);
-  assert.equal(ui.send.disabled, false);
-  assert.equal(ui.document.activeElement, ui.input);
-  assert.equal(ui.drafts.at(-1), ui.input.value);
-  assert.equal(requests, 0);
-});
-
-test('one pending question sends once and shows its returned answer/model without a second fetch', async () => {
-  let releaseSession;
-  const requests = [];
-  const ui = setup({
-    draft: '違いは？',
-    session: () => new Promise(resolve => { releaseSession = resolve; }),
-    fetch: async (url, options) => {
-      requests.push({ url, body: JSON.parse(options.body) });
-      return { ok: true, json: async () => ({ status: 'ok', model: 'gemini-3.7-flash', fallback_used: true, item: { id: 'new-id', question: '違いは？', answer: 'ここが違います。', model: 'gemini-3.7-flash' } }) };
-    }
-  });
-  const pending = ui.send.listeners.click();
-  await ui.send.listeners.click();
-  assert.equal(ui.input.disabled, true);
-  releaseSession({ data: { session: null } });
-  await pending;
-  assert.equal(requests.length, 1);
-  assert.equal('model' in requests[0].body, false, 'the server selects the free model');
-  assert.match(ui.status.textContent, /Gemini 3\.7 Flash.*自動切り替え/);
-  const answer = ui.elements.find(element => element.className === 'note qa-answer');
-  assert.equal(answer.textContent, 'ここが違います。');
-  assert.equal(answer.hidden, false);
-  assert.equal(ui.input.value, '');
-  assert.equal(ui.input.disabled, false);
-  assert.equal(ui.send.disabled, true);
-});
-
-test('quota exhaustion keeps the question editable for retry', async () => {
-  const ui = setup({ draft: '覚え方は？', fetch: async () => ({ ok: false, status: 429, json: async () => ({ message: 'Gemini API rate limit' }) }) });
-  await ui.send.listeners.click();
-  assert.equal(ui.input.value, '覚え方は？');
-  assert.equal(ui.input.disabled, false);
-  assert.equal(ui.send.disabled, false);
-  assert.match(ui.status.textContent, /無料枠の利用上限/);
-  assert.equal(ui.drafts.length, 0, 'the saved draft is not cleared');
-});
-
-test('a delayed history response cannot erase a question generated after the history request began', async () => {
-  for (const historyOk of [true, false]) {
-    let releaseHistory;
-    const oldItem = { id: 'old-id', question: '以前の質問', answer: '以前の回答' };
-    const newItem = { id: 'new-id', question: '新しい質問', answer: '生成した回答', model: 'gemini-3.8-flash' };
-    const ui = setup({ draft: newItem.question, fetch: async (_url, options) => {
-      if (!options) return new Promise(resolve => { releaseHistory = resolve; });
-      return { ok: true, json: async () => ({ status: 'ok', model: newItem.model, item: newItem }) };
-    } });
-    ui.context.q.qa_list = [oldItem];
-    const pendingHistory = ui.context.qa.loadQaItems();
-    await ui.send.listeners.click();
-    releaseHistory({ ok: historyOk, json: async () => ({ items: [oldItem] }) });
-    await pendingHistory;
-    const answers = ui.context.qa.qaSection.querySelectorAll('div').filter(element => element.className === 'note qa-answer');
-    assert.deepEqual(answers.map(element => element.textContent).sort(), ['以前の回答', '生成した回答'].sort());
-    assert.equal(answers.find(element => element.textContent === newItem.answer).hidden, false);
-    assert.match(ui.status.textContent, /Gemini 3\.8 Flashで回答/);
-  }
-});
-
-test('community shares require a Web-scoped feed and disappear after withdrawal', async () => {
-  const posted = {id:'desktop-123',question:'共有した質問',answer:'共有した回答'};
-  const webItem = {id:'old',question:'Webの質問',answer:'Webの回答'};
-  let scope = 'community', rows = [posted];
-  const requests = [];
-  const ui = setup({fetch: async (url, options) => {
-    requests.push([url, options]);
-    if (url.includes('/desktop-ai/qa?')) return {ok:true,json:async () => ({collection:scope,items:rows})};
-    return {ok:true,json:async () => ({items:[webItem]})};
+test('a wrongly scoped response or a withdrawn post never reappears from a cached question or delayed load', async t => {
+  let hold = false, release;
+  const {api, e, entries} = setup(t, {local:[{...shared,desktopShared:true}], handler(path) {
+    if (hold && path.pathname === '/desktop-ai/qa') return new Promise(resolve => {release = resolve;});
   }});
-  const answers = () => ui.context.qa.qaSection.querySelectorAll('div')
-    .filter(el => el.className === 'note qa-answer').map(el => el.textContent);
-  await ui.context.qa.loadQaItems();
-  assert.deepEqual(answers(),[webItem.answer]);
-  scope = 'web-community';
-  await ui.context.qa.loadQaItems();
-  assert.deepEqual(answers(),[webItem.answer,posted.answer]);
-  const button = ui.context.qa.qaSection.querySelectorAll('button').find(el => el.textContent === posted.question);
-  await button.listeners.click();
-  assert.ok(!requests.some(([url]) => url.includes('/view')));
-  assert.ok(requests.some(([url, options]) => url.includes('collection=web-community') && options.cache === 'no-store'));
-  rows = [];
-  await ui.context.qa.loadQaItems();
-  assert.deepEqual(answers(),[webItem.answer]);
+  e.collection = 'community';
+  await api.loadQaItems();
+  assert.equal(entries().length,2);
+  e.collection = 'web-community';
+  await api.loadQaItems();
+  assert.equal(entries().length,3);
+  hold = true;
+  const slow = api.loadQaItems();
+  assert.equal(entries().length,0);
+  hold = false;
+  e.shared = [];
+  await api.loadQaItems();
+  release(ok({collection:'web-community', items:[shared]}));
+  await slow;
+  assert.equal(entries().length,2);
+  assert.ok(!api.qaSection.textContent.includes(shared.question));
+});
+
+test('a failing source still allows another source or an archived question to be read', async t => {
+  const {api, entries} = setup(t,{local:[archived], handler(path) {
+    if (path.pathname === '/desktop-ai/qa' || path.pathname === '/ai/question_qa') return {ok:false};
+  }});
+  await api.loadQaItems();
+  assert.equal(entries().length,2);
+  assert.match(api.qaSection.querySelector('[role=status]').textContent,/一部の取得に失敗/);
+});
+
+test('publication changes refresh the open question and replace withdrawn index entries', async t => {
+  const {w,api,entries,calls,e,changed} = setup(t);
+  api.initCommunityQa();
+  api.qaSection.hidden = false;
+  await Promise.all([api.loadQaItems(),api.loadQaSerials()]);
+  assert.ok(e.state.qaSerials.has(serial));
+  e.shared = [];
+  e.index = {serials:['A01-002'],latest_by_serial:{'A01-002':'2026-12-02'}};
+  changed(serial);
+  await new Promise(r => setImmediate(r));
+  assert.equal(entries().length,2);
+  assert.deepEqual([...e.state.qaSerials], ['A01-002']);
+  assert.ok(!(serial in e.state.qaLatestBySerial));
+  const count = calls.length;
+  api.qaSection.hidden = true;
+  changed(serial);
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.length, count+1);
+  assert.equal(w.document.activeElement,w.document.body);
+});
+
+test('single-question community links open and focus their matching panel exactly once', async t => {
+  for (const [path, wanted] of [
+    ['?q=A01-001#community-qa',true], ['?q=A01-002#community-qa',false],
+    ['?q=A01-001%2CA01-002#community-qa',false],['?q=A01-001&q=A01-002#community-qa',false],['?q=A01-001',false]
+  ]) {
+    const {w,api} = setup(t,{url:'https://asv.example/' + path});
+    api.initCommunityQa();
+    api.openLinkedCommunityQa(w.document.body,serial);
+    assert.equal(!api.qaSection.hidden,wanted,path);
+    if (wanted) {
+      assert.equal(w.document.activeElement,api.communityQaBtn);
+      await new Promise(resolve => setImmediate(resolve));
+      api.communityQaBtn.click();
+      api.openLinkedCommunityQa(w.document.body,serial);
+      assert.equal(api.qaSection.hidden,true);
+    }
+  }
 });

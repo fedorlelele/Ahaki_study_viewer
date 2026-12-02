@@ -12,6 +12,7 @@
       data-cf-beacon='{"token": "e88f0886e93c42adae0ff3dd06807843"}'
     ></script>
     <!-- End Cloudflare Web Analytics -->
+    <link rel="stylesheet" href="./shared/school-chat.css" />
     <style>
       :root {
         --bg-page: #ffffff;
@@ -382,6 +383,8 @@
         <ul class="choices" id="choices" role="listbox" aria-label="選択肢"></ul>
         <div class="actions">
           <button id="confirmBtn">回答を確定</button>
+          <button id="simpleSchoolChat" type="button" aria-controls="school-chat-panel" aria-expanded="false">学校AIに質問</button>
+          <a id="simpleQuestionQa" href="./index.html">みんなのQ&amp;A</a>
           <button class="topBtn">トップへ戻る</button>
         </div>
         <div class="actions">
@@ -425,6 +428,7 @@
         <div class="actions">
           <button id="resultBack">問題に戻る</button>
           <button id="resultNext">次の問題へ</button>
+          <button id="resultSchoolChat" type="button" aria-controls="school-chat-panel" hidden>学校AIに質問</button>
           <button class="topBtn" id="resultTop" type="button">トップへ戻る</button>
         </div>
       </div>
@@ -446,6 +450,11 @@
     <script src="./shared/questions.js"></script>
     <script src="./shared/desktop-downloads.js?v=9"></script>
     <script src="./shared/study-tools.js?v=2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@18.0.5/lib/marked.umd.js" integrity="sha256-LcR2nf3in1HHrKGlOcZAfHicjqZEz4t9Ad7SipwdgAs=" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.15/dist/purify.min.js" integrity="sha256-8mOwU2ngUPoXXU7LnJNY60JTYC1RApet+zHfSLLxxNU=" crossorigin="anonymous"></script>
+    <script src="./shared/markdown.js"></script>
+    <script src="./shared/school-ai.js"></script>
+    <script src="./shared/school-chat.js"></script>
     <script>
       window.mountDesktopDownloads();
       const SUPABASE_URL = window.SUPABASE_URL || "";
@@ -455,6 +464,24 @@
           ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
           : null;
       const SIMPLE_SESSION_KEY = "simple_session_v1";
+      const simpleSchoolChat = document.getElementById("simpleSchoolChat");
+      const resultSchoolChat = document.getElementById("resultSchoolChat");
+      const simpleQuestionQa = document.getElementById("simpleQuestionQa");
+      let schoolChatPanel = null;
+      function openSchoolChat() {
+        const q = state.displayedQuestion;
+        if (!q) return;
+        if (!window.AhakiSchoolChat || !window.AhakiSchoolAPI) {
+          setStatus("学校AIを読み込めませんでした。ページを再読み込みしてください。");
+          return;
+        }
+        schoolChatPanel ??= window.AhakiSchoolChat.mount({supabaseClient, apiBase:window.AI_API_BASE});
+        resultOverlay.classList.remove("show");
+        schoolChatPanel.open({serial:q.serial, subject:q.subject,
+          context:formatQuestionForCopy(q, {showAnswer:true, showExplanation:true})}, simpleSchoolChat);
+      }
+      simpleSchoolChat.addEventListener("click", openSchoolChat);
+      resultSchoolChat.addEventListener("click", openSchoolChat);
 
 	      const state = {
 	        questions: [],
@@ -1023,6 +1050,8 @@
       }
 
       function showStudySetError(message) {
+        schoolChatPanel?.close(false);
+        resultSchoolChat.hidden = true;
         questionRenderGuard.cancel();
         state.displayedQuestion = null;
         state.filtered = [];
@@ -1204,6 +1233,10 @@
       async function renderQuestion() {
         const isCurrentRender = questionRenderGuard.begin();
         const base = state.filtered[state.currentIndex];
+        if (base?.serial !== state.displayedQuestion?.serial) schoolChatPanel?.close(false);
+        simpleSchoolChat.disabled = true;
+        resultSchoolChat.hidden = true;
+        simpleQuestionQa.hidden = true;
         state.displayedQuestion = null;
         confirmBtn.disabled = true;
         if (base) {
@@ -1227,6 +1260,11 @@
           return;
         }
         confirmBtn.disabled = false;
+        simpleSchoolChat.disabled = false;
+        resultSchoolChat.hidden = false;
+        simpleSchoolChat.dataset.schoolChatSerial = q.serial;
+        simpleQuestionQa.href = "./index.html?q=" + encodeURIComponent(q.serial) + "#community-qa";
+        simpleQuestionQa.hidden = false;
         resultBack.textContent = "問題に戻る";
         resultNext.hidden = false;
         noResultsMode = false;
@@ -1472,6 +1510,7 @@
       }
 
       function showSessionSummary() {
+        schoolChatPanel?.close(false);
         resultOverlay.classList.remove("show");
         confirmOverlay.classList.remove("show");
         questionSection.hidden = true;
@@ -1528,6 +1567,7 @@
       }
 
       document.addEventListener("keydown", (e) => {
+        if (e.target?.closest?.("#school-chat-panel")) return;
         if (questionSection.hidden || state.answered) return;
         if (!state.focusItems.length) return;
         const active = document.activeElement;
@@ -1624,7 +1664,7 @@
         const topBtn = resultTop || resultOverlay.querySelector(".topBtn");
         if (e.key === "Tab") {
           e.preventDefault();
-          const order = [resultBack, resultNext, topBtn].filter((btn) => btn && !btn.hidden);
+          const order = [resultBack, resultNext, resultSchoolChat, topBtn].filter((btn) => btn && !btn.hidden);
           const idx = order.indexOf(document.activeElement);
           const delta = e.shiftKey ? -1 : 1;
           const next = order[(idx + delta + order.length) % order.length] || order[0];
@@ -1657,6 +1697,8 @@
               resultOverlay.classList.remove("show");
               restoreQuestionFocus();
             }
+          } else if (document.activeElement === resultSchoolChat) {
+            openSchoolChat();
           } else if (document.activeElement === topBtn) {
             resetToTop();
           } else if (document.activeElement !== resultNext) {
@@ -1767,6 +1809,7 @@
           openTopConfirm();
           return;
         }
+        schoolChatPanel?.close(false);
         questionRenderGuard.cancel();
         state.displayedQuestion = null;
         confirmBtn.disabled = true;

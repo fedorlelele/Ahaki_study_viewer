@@ -1,0 +1,115 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {JSDOM} = require('jsdom');
+const component = fs.readFileSync('web_app/shared/school-chat.js','utf8');
+const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+const first = {serial:'A06-048', subject:'生理学', context:'問題1の解説'};
+const second = {serial:'A10-002', context:'問題2の解説'};
+
+function setup(t, {user = 'student', agreed = true, mobile = false} = {}) {
+  const dom = new JSDOM('<main><button data-school-chat-serial="A06-048">開く</button></main>', {url:'https://asv.invalid/', runScripts:'outside-only'});
+  t.after(() => dom.window.close());
+  const w = dom.window, d = w.document, launcher = d.querySelector('button');
+  w.matchMedia = () => ({matches:mobile, addEventListener() {}});
+  const calls = [], notices = [];
+  const session = id => id ? {user:{id}} : null;
+  let notify;
+  const auth = {
+    onAuthStateChange(fn) { notify = fn; },
+    getSession:async () => ({data:{session:session(user)}}),
+    signInWithOtp:async value => { calls.push(['otp', value]); return {}; },
+    verifyOtp:async value => { calls.push(['verify',value]); return {data:{session:session('confirmed')}}; }
+  };
+  const profile = {eligible:true,mode:agreed?'auto':'off',school_auto_consent:agreed,school_web:false,school_revision:'r1'};
+  const service = {
+    profile:async id => { calls.push(['profile',id]); return {...profile}; },
+    setConsent:async (id,accept,web) => {
+      calls.push(['consent',id,accept,web]);
+      Object.assign(profile,{mode:accept?'auto':'off',school_auto_consent:accept,school_web:web,school_revision:'r2'});
+      return {...profile};
+    },
+    send: async (id,body) => { calls.push(['send',id,body]); return {answer:'**理由**',receipt:'rec',candidate:{status:'none'}}; },
+    retryCandidate: async () => ({status:'published',item:{id:'item',question:'候補',answer:'解説',web_share:true}}),
+    withdraw: async () => ({status:'none'})
+  };
+  w.AhakiSchoolAPI = {create:() => service};
+  w.AhakiMarkdown = {render(el, value) { const strong = d.createElement('strong'); strong.textContent=value; el.append(strong); }};
+  w.addEventListener('asv:question-qa-changed',e => notices.push(e.detail.serial));
+  w.eval(component);
+  const chat = w.AhakiSchoolChat.mount({supabaseClient:{auth},apiBase:'https://worker.invalid'});
+  const $ = selector => d.querySelector(selector);
+  const submit = name => $('[data-form="'+name+'"]').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  const type = value => { $('#sc-input').value=value; $('#sc-input').dispatchEvent(new w.Event('input')); };
+  const enter = options => $('#sc-input').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...options}));
+  return {w,d,$,service,calls,notices,chat,launcher,submit,type,enter,user:id=>notify(id?'SIGNED_IN':'SIGNED_OUT',session(id))};
+}
+
+test('per-question chat supports Markdown, Japanese input, follow-ups, reopening, and focus return', async t => {
+  const ui=setup(t);
+  ui.chat.open(first,ui.launcher);
+  await tick();
+  assert.equal(ui.d.activeElement.id,'sc-title');
+  assert.equal(ui.launcher.getAttribute('aria-expanded'),'true');
+  ui.type('最初の質問');
+  ui.enter({isComposing:true}); ui.enter({shiftKey:true}); ui.enter({keyCode:229});
+  assert.ok(!ui.calls.some(c => c[0]==='send'));
+  ui.enter(); await tick();
+  assert.equal(ui.$('.sc-response .markdown-body strong').textContent,'**理由**');
+  ui.type('続きの下書き');
+  ui.chat.close();
+  assert.equal(ui.d.activeElement,ui.launcher);
+  ui.chat.open(second,ui.launcher); await tick();
+  assert.equal(ui.$('#sc-input').value,'');
+  assert.equal(ui.$('.sc-history').children.length,0);
+  ui.chat.open(first,ui.launcher); await tick();
+  assert.equal(ui.$('#sc-input').value,'続きの下書き');
+  ui.enter(); await tick();
+  assert.deepEqual(Array.from(ui.calls.filter(c=>c[0]==='send')[1][2].messages,m=>m.content),['最初の質問','**理由**','続きの下書き']);
+});
+
+test('school OTP login and mandatory shared settings precede sending; Web sharing starts unchecked', async t => {
+  const ui=setup(t,{user:null,agreed:false,mobile:true});
+  ui.chat.open(first,ui.launcher); await tick();
+  assert.equal(ui.$('main').inert,true);
+  ui.$('#sc-email').value='any@example.com'; ui.submit('email'); await tick();
+  assert.ok(!ui.calls.some(c=>c[0]==='otp'));
+  ui.$('#sc-email').value='STUDENT@st.spec.ed.jp'; ui.submit('email'); await tick();
+  assert.equal(ui.calls.find(c=>c[0]==='otp')[1].email,'student@st.spec.ed.jp');
+  ui.$('#sc-code').value='１２３４５６'; ui.submit('code'); await tick();
+  assert.equal(ui.calls.find(c=>c[0]==='verify')[1].token,'123456');
+  assert.ok(ui.$('.sc-settings').open);
+  assert.ok(ui.$('[data-form="send"]').hidden);
+  assert.equal(ui.$('#sc-web').checked,false);
+  ui.$('#sc-consent').click(); ui.$('#sc-web').click();
+  ui.submit('settings'); await tick();
+  assert.deepEqual(ui.calls.find(c=>c[0]==='consent'),['consent','confirmed',true,true]);
+  ui.type('質問'); ui.enter(); await tick();
+  assert.equal(ui.calls.find(c=>c[0]==='send')[2].webRevision,'r2');
+  ui.chat.close(); assert.equal(ui.$('main').inert,false);
+});
+
+test('changing account clears conversations and discards an in-flight answer', async t => {
+  const ui=setup(t);
+  let complete;
+  ui.service.send=async()=>new Promise(resolve=>{complete=resolve;});
+  ui.chat.open(first,ui.launcher); await tick();
+  ui.type('前の利用者の相談'); ui.submit('send');
+  ui.user('other'); await tick();
+  complete({answer:'前の利用者の回答'}); await tick();
+  assert.equal(ui.$('.sc-history').textContent,'');
+  assert.equal(ui.$('#sc-input').value,'');
+  ui.user('student'); await tick(); assert.equal(ui.$('.sc-history').textContent,'');
+});
+
+test('a failed candidate can be retried independently and its owner can withdraw it', async t => {
+  const ui=setup(t);
+  ui.service.send=async()=>({answer:'回答',receipt:'saved',candidate:{status:'error'}});
+  ui.chat.open(first,ui.launcher); await tick();
+  ui.type('質問'); ui.enter(); await tick();
+  ui.$('.sc-publication button').click(); await tick();
+  assert.match(ui.$('.sc-publication').textContent,/公開|登録しました/);
+  ui.w.confirm=()=>true; ui.$('.sc-publication button').click(); await tick();
+  assert.match(ui.$('.sc-publication').textContent,/取り下げました/);
+  assert.deepEqual(ui.notices,[first.serial,first.serial]);
+});

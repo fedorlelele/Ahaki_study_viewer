@@ -99,6 +99,16 @@ test('subject entry waits for data, offers matching exams, and opens the selecte
   assert.match(get('metaText').textContent, /A01-001/);
   assert.match(get('progressIndicator').textContent, /1 \/ 1/);
   assert.equal(window.location.search, '');
+  assert.equal(get('simpleQuestionQa').hash, '#community-qa');
+  assert.equal(get('simpleQuestionQa').search, '?q=A01-001');
+  let opened;
+  window.AhakiSchoolAPI = {};
+  window.AhakiSchoolChat = { mount: () => ({open: (question, button) => { opened = {question, button}; }}) };
+  get('simpleSchoolChat').click();
+  assert.equal(opened.question.serial, a.serial);
+  assert.match(opened.question.context, /問題A/);
+  assert.match(opened.question.context, /Aの解説/);
+  assert.equal(opened.button, get('simpleSchoolChat'));
 });
 
 function sessionContext(incoming, saved = null) {
@@ -107,6 +117,7 @@ function sessionContext(incoming, saved = null) {
     SIMPLE_SESSION_KEY: 'session', localStorage: { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) },
     state: { questions: [a, b], filtered: [], currentIndex: 0, activeSessionSerials: [], sessionResults: [] },
     studySetInfo: element(), questionSection: element(), confirmBtn: element(), questionRenderGuard: Q.createRenderGuard(),
+    schoolChatPanel: null, resultSchoolChat: element(),
     getCurrentFilters: () => ({}), applyFilters() {}, updateResumeControls() {}, updateJumpOptions() {},
     filterQuestions() { throw Error('must not substitute search results'); },
     renderQuestion() { ctx.renders++; ctx.questionSection.hidden = false; },

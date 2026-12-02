@@ -566,7 +566,6 @@
         authSession: null,
         roleRank: 0,
         tagDeepDiveCache: {},
-        tagQaCache: {},
         tagDeepDiveRatings: {},
         qaViewed: new Set(),
         qaLiked: new Set(),
@@ -1347,7 +1346,7 @@
       }
 
       function renderRelatedSerials(tag) {
-        const serials = getRelatedSerialsForTag(tag);
+        const serials = getRelatedSerialsForTag(tag).filter(serial => /^[AB]\d{2}-\d{3}$/.test(serial));
         if (!serials.length) {
           return `<div class='qa-empty'>関連問題はありません。</div>`;
         }
@@ -1356,6 +1355,9 @@
           <div class='related-head'>
             <div class='hint'>関連問題: ${serials.length} 件</div>
             <a class='serial-open-link' href='${escapeHtmlForMarkdown(highViewUrl)}' target='_blank' rel='noopener noreferrer'>関連問題を高機能ビューで開く（新しい順）</a>
+            <label for='schoolChatSerial'>学校AIに質問する問題</label>
+            <select id='schoolChatSerial'>${serials.map(serial => `<option>${serial}</option>`).join("")}</select>
+            <a id='tagSchoolChatLink' class='serial-open-link' href='./index.html?q=${serials[0]}#school-chat'>この問題で学校AIに質問</a>
           </div>
         `;
       }
@@ -1502,7 +1504,8 @@
           const qBtn = document.createElement("button");
           qBtn.className = "qa-q";
           qBtn.type = "button";
-          qBtn.textContent = item.question || "質問";
+          qBtn.textContent = "質問　" + (item.question || "");
+          qBtn.setAttribute("aria-expanded", "false");
 
           const meta = document.createElement("div");
           meta.className = "qa-meta";
@@ -1547,10 +1550,15 @@
           const answer = document.createElement("div");
           answer.className = "qa-answer";
           answer.hidden = true;
-          renderMarkdownToElement(answer, item.answer || "");
+          const answerLabel = document.createElement("strong");
+          answerLabel.textContent = "回答";
+          const answerBody = document.createElement("div");
+          renderMarkdownToElement(answerBody, item.answer || "");
+          answer.append(answerLabel, answerBody);
 
 	          qBtn.addEventListener("click", async () => {
 	            answer.hidden = !answer.hidden;
+            qBtn.setAttribute("aria-expanded", String(!answer.hidden));
 	            const viewKey = makeTagQaViewKey(item);
 	            if (!item.id || state.qaViewed.has(viewKey)) return;
 	            state.qaViewed.add(viewKey);
@@ -1572,82 +1580,6 @@
           wrap.appendChild(answer);
           listEl.appendChild(wrap);
         });
-      }
-
-      async function generateTagQa(tag, item, question, statusEl, listEl) {
-        if (!window.AI_API_BASE) {
-          statusEl.textContent = "AI_API_BASE が設定されていません。";
-          statusEl.className = "status error";
-          return;
-        }
-        if (!canUseAiGeneration()) {
-          statusEl.textContent = "生成にはAI公開ONまたは管理者ログインが必要です。";
-          statusEl.className = "status error";
-          return;
-        }
-        if (!question.trim()) {
-          statusEl.textContent = "質問を入力してください。";
-          statusEl.className = "status error";
-          return;
-        }
-
-        statusEl.textContent = "生成中...";
-        statusEl.className = "status";
-        try {
-          const token = await getAccessToken();
-          const headers = { "Content-Type": "application/json" };
-          if (token) headers.Authorization = `Bearer ${token}`;
-          const resp = await fetch(`${window.AI_API_BASE}/ai/tag_qa`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              tag,
-              question,
-              description: item.description || "",
-              aliases: item.aliases || [],
-              related_tags: item.related_tags || [],
-              subjects: item.subjects || [],
-              subtopics: item.subtopics || [],
-              sample_serials: getRelatedSerialsForTag(tag).slice(0, 20),
-              model: "gemini-3-flash-preview"
-            })
-          });
-          const payload = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            statusEl.textContent = `生成に失敗: ${parseApiError(payload, `HTTP ${resp.status}`)}`;
-            statusEl.className = "status error";
-            return;
-          }
-	          if (payload.status === "irrelevant") {
-	            trackAnalyticsEvent("ai_generate_completed", {
-	              surface: "tag_qa",
-	              entity_type: "tag",
-	              entity_id: tag,
-	              request_id: payload && payload.request_id ? payload.request_id : "",
-	              props: { feature: "tag_qa", status: "irrelevant" }
-	            });
-	            statusEl.textContent = "質問がタグ学習と無関係と判定されました。";
-	            statusEl.className = "status error";
-	            return;
-	          }
-	          trackAnalyticsEvent("ai_generate_completed", {
-	            surface: "tag_qa",
-	            entity_type: "tag",
-	            entity_id: tag,
-	            request_id: payload && payload.request_id ? payload.request_id : "",
-	            props: { feature: "tag_qa", status: "ok" }
-	          });
-	          statusEl.textContent = "生成完了";
-          statusEl.className = "status";
-          const qa = await loadTagQa(tag);
-          if (qa.ok) {
-            renderTagQaList(tag, qa.items, listEl, statusEl);
-            statusEl.textContent = `Q&A: ${qa.items.length}件（最新を反映）`;
-          }
-        } catch (err) {
-          statusEl.textContent = `生成に失敗: ${String(err.message || err)}`;
-          statusEl.className = "status error";
-        }
       }
 
       function attachMetaChipHandlers(root) {
@@ -1743,10 +1675,7 @@
                 <button type='button' id='tagDeepDiveLoadBtn'>深掘りを表示</button>
                 <button type='button' id='tagDeepDiveGenerateBtn' class='btn-accent'>深掘りを生成</button>
                 <button type='button' id='tagQaReloadBtn'>Q&Aを表示</button>
-                <button type='button' id='tagQaGenerateBtn' class='btn-accent'>Q&Aを生成</button>
               </div>
-              <label for='tagQaInput' class='sr-only'>このタグについての質問</label>
-              <textarea id='tagQaInput' style='margin-top:8px;' placeholder='このタグについて質問を入力（例: 病態との関連を教えて）' aria-label='このタグについての質問'></textarea>
               <div id='tagDeepDiveStatus' class='status'></div>
               <div id='tagDeepDiveBody' class='tag-description'></div>
               <div id='tagDeepDiveFeedback' class='qa-meta'>
@@ -1785,6 +1714,11 @@
         }
 
         attachMetaChipHandlers(detailBody);
+        const chatSerial = document.getElementById("schoolChatSerial");
+        if (chatSerial) chatSerial.addEventListener("change", () => {
+          document.getElementById("tagSchoolChatLink").href =
+            "./index.html?q=" + encodeURIComponent(chatSerial.value) + "#school-chat";
+        });
         attachExpandHandlers(detailBody);
 
         const deepDiveStatus = document.getElementById("tagDeepDiveStatus");
@@ -1932,8 +1866,6 @@
 
         const qaStatus = document.getElementById("tagQaStatus");
         const qaList = document.getElementById("tagQaList");
-        const qaInput = document.getElementById("tagQaInput");
-        const qaGenerateBtn = document.getElementById("tagQaGenerateBtn");
         const qaReloadBtn = document.getElementById("tagQaReloadBtn");
 
         async function reloadQa() {
@@ -1952,7 +1884,6 @@
         if (!window.AI_API_BASE) {
           qaStatus.textContent = "AI_API_BASE が設定されていません。";
           qaStatus.className = "status error";
-          qaGenerateBtn.disabled = true;
           qaReloadBtn.disabled = true;
         } else {
           reloadQa();
@@ -1962,20 +1893,6 @@
           reloadQa();
         });
 
-        qaGenerateBtn.addEventListener("click", async () => {
-          const text = qaInput.value.trim();
-          if (!text) {
-            qaStatus.textContent = "質問を入力してください。";
-            qaStatus.className = "status error";
-            return;
-          }
-          qaGenerateBtn.disabled = true;
-          await generateTagQa(tag, item, text, qaStatus, qaList);
-          qaGenerateBtn.disabled = false;
-          if (qaStatus.className !== "status error") {
-            qaInput.value = "";
-          }
-        });
       }
 
       async function loadData() {
