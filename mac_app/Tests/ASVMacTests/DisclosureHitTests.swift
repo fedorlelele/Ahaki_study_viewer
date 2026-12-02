@@ -58,8 +58,13 @@ final class DisclosureHitTests: XCTestCase {
         let qa = try rect("みんなのQ&A"), deepDive = try rect("深掘り解説")
         XCTAssertEqual(qa.midY, deepDive.midY, accuracy: 3)
         XCTAssertLessThan(qa.maxX, deepDive.minX)
-        XCTAssertLessThan(try rect("事前生成").height, try rect("設問本文").height * 0.8)
-        XCTAssertLessThan(try rect("回答").height, try rect("解答本文").height * 0.85)
+        func pointSize(_ label: String) throws -> CGFloat {
+            let selection = try XCTUnwrap(pdf.findString(label, withOptions: []).first, label)
+            let font = try XCTUnwrap(selection.attributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+            return font.pointSize
+        }
+        XCTAssertLessThan(try pointSize("事前生成"), try pointSize("設問本文") * 0.8)
+        XCTAssertLessThan(try pointSize("回答"), try pointSize("解答本文") * 0.85)
     }
 
     @MainActor func testClickingTheDisclosureIndicatorLabelAndTrailingSpace() throws {
