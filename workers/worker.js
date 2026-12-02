@@ -5009,6 +5009,20 @@ async function desktopSettings(env, userId) {
   return row || {mode:null, revision:null, school_web:null, personal_mode:null, personal_revision:null, personal_web:null, preferred_provider:"school"};
 }
 
+// A desktop-only automatic preference must be confirmed before it can cover the Web.
+function desktopEffectiveConsent(settings) {
+  if (settings?.mode === "auto" && settings.school_web !== true)
+    settings = {...settings, school_auto_consent:false};
+  if (settings?.personal_mode === "auto" && settings.personal_web !== true)
+    settings = {...settings, personal_mode:null};
+  return settings;
+}
+
+async function desktopPersonalSettings(env, actor) {
+  const [settings] = await desktopRows(env, "desktop_ai_personal_settings?select=personal_mode,personal_web,personal_revision&actor_id=eq." + actor + "&limit=1");
+  return desktopEffectiveConsent(settings) || {personal_mode:null,personal_web:null,personal_revision:null};
+}
+
 function desktopCandidateConsent(settings, source, personalPerSettings) {
   if (source === "personal" && (personalPerSettings || settings.personal_mode != null))
     return {mode:settings.personal_mode, revision:settings.personal_revision};
@@ -5058,7 +5072,7 @@ async function handleDesktopAI(request, env, url) {
   const eligible = desktopEligible(user);
   if (path === "/desktop-ai/session" && request.method === "GET") {
     const fixed = eligible ? desktopSchoolModel(env) : null;
-    const settings = eligible ? await desktopSettings(env, user.id) : null;
+    const settings = eligible ? desktopEffectiveConsent(await desktopSettings(env, user.id)) : null;
     return {
       user_id: user.id, email: user.email, eligible, mode: settings?.mode ?? null, school_auto_consent: settings?.school_auto_consent === true,
       school_web: settings?.school_web ?? null, personal_web: settings?.personal_web ?? null, school_revision: settings?.revision ?? null,
@@ -5089,12 +5103,14 @@ async function handleDesktopAI(request, env, url) {
       throw workerError(400, "Web版への掲載設定を確認してください。");
     if (!personal) {
       const accept = body.school_auto_consent;
-      if (typeof accept !== "boolean" || typeof body.web_share !== "boolean" || mode !== (accept ? "auto" : "off") || (!accept && body.web_share))
+      if (typeof accept !== "boolean" || typeof body.web_share !== "boolean" || mode !== (accept ? "auto" : "off") || body.web_share !== accept)
         throw desktopSchoolConsentError();
-      return callWorkerRpc(env, "desktop_ai_school_terms", {p_user:user.id, p_accept:accept, p_web_share:body.web_share});
+      return desktopEffectiveConsent(await callWorkerRpc(env, "desktop_ai_school_terms", {p_user:user.id, p_accept:accept, p_web_share:accept}));
     }
-    return callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode,
-      p_web_share:body.web_share === undefined ? null : (body.web_share && mode !== "off")});
+    if (mode === "auto" && body.web_share !== true)
+      throw desktopPersonalConsentError();
+    return desktopEffectiveConsent(await callWorkerRpc(env, "desktop_ai_set_provider_mode", {p_user:user.id, p_source:source, p_mode:mode,
+      p_web_share:body.web_share === undefined ? null : (body.web_share && mode !== "off")}));
   }
   if (path === "/desktop-ai/chat") return desktopChat(env, user, body);
   if (path === "/desktop-ai/candidate") return desktopCandidate(env, user, body);
@@ -5104,14 +5120,14 @@ async function handleDesktopAI(request, env, url) {
 async function desktopPersonalSharing(request, env, path) {
   const actor = await desktopPersonalActor(request, env);
   if (path === "/desktop-ai/personal/session" && request.method === "GET") {
-    const [settings] = await desktopRows(env, "desktop_ai_personal_settings?select=personal_mode,personal_web,personal_revision&actor_id=eq." + actor + "&limit=1");
-    return settings || {personal_mode:null,personal_web:null,personal_revision:null};
+    return desktopPersonalSettings(env, actor);
   }
   if (request.method !== "POST") throw workerError(405, "操作が正しくありません。");
   const body = await desktopBody(request);
   if (path === "/desktop-ai/personal/settings") {
     if (!["auto","review","off"].includes(body.personal_mode) || typeof body.web_share !== "boolean" || (body.personal_mode === "off" && body.web_share))
       throw workerError(400, "個人のChatGPTの登録方法とWeb掲載先を確認してください。");
+    if (body.personal_mode === "auto" && body.web_share !== true) throw desktopPersonalConsentError();
     return callWorkerRpc(env, "desktop_ai_set_personal_sharing", {p_actor:actor,p_mode:body.personal_mode,p_web:body.web_share});
   }
   const webRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
@@ -5124,6 +5140,9 @@ async function desktopPersonalSharing(request, env, path) {
   }
   if (path !== "/desktop-ai/personal/candidate") throw workerError(404, "Not found");
   const serial = desktopSerial(body.serial), turn = desktopUUID(body.turn_id), revision = desktopUUID(body.personal_revision);
+  const settings = await desktopPersonalSettings(env, actor);
+  if (!settings.personal_mode || settings.personal_mode === "off" || settings.personal_revision !== revision
+      || (settings.personal_mode === "auto" && webRevision !== revision)) return {status:"none"};
   const question = desktopText(body.question,120), answer = desktopText(body.answer,360);
   if (/[<>]/.test(question + answer) || desktopIdentifyingText(question + "\n" + answer)) return {status:"none"};
   const [official, prepared] = await Promise.all([desktopCanonicalQuestion(env, serial),desktopBeginnerItems(env, serial)]);
@@ -5275,7 +5294,11 @@ async function desktopGenerate(env, {user, turn, kind, payload, usageFields, con
 }
 
 function desktopSchoolConsentError() {
-  return desktopError(403, "school_auto_consent_required", "最新版の設定で、学校のAIを使うには学習用Q&Aの自動登録に同意してください。");
+  return desktopError(403, "school_auto_consent_required", "学校AIを使うには、最新版の設定で学習用Q&Aの自動登録とWeb・Mac・Windows版への掲載に同意してください。");
+}
+
+function desktopPersonalConsentError() {
+  return desktopError(403, "personal_auto_consent_required", "自動登録を選ぶ場合は、最新版の設定でWeb・Mac・Windows版への掲載に同意してください。");
 }
 
 async function desktopChat(env, user, body) {
@@ -5296,9 +5319,9 @@ async function desktopChat(env, user, body) {
     messages.unshift({role:message.role, content});
   }
   const {mode, revision, school_web, school_auto_consent} = await desktopSettings(env, user.id);
-  if (!school_auto_consent || mode !== "auto" || !revision) throw desktopSchoolConsentError();
-  const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
-  const webRevision = school_web === true && requestedWebRevision === revision ? revision : null;
+  const webRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
+  if (!school_auto_consent || mode !== "auto" || school_web !== true || !revision || webRevision !== revision)
+    throw desktopSchoolConsentError();
   const result = await desktopGenerate(env, {
     user, turn, kind:"chat", consentRevision:revision,
     payload: { instructions:DESKTOP_CHAT_INSTRUCTIONS, input:[{role:"user",content:"学習中の問題\n" + context}, ...messages] },
@@ -5385,10 +5408,15 @@ async function desktopCandidate(env, user, body) {
   if (source === "personal" && !personalPerSettings && body.personal_opt_in !== true)
     throw desktopError(403, "approval_required", "個人の会話から候補を作るにはご本人の確認が必要です。");
   const settings = await desktopSettings(env, user.id);
-  if (source === "school" && settings.school_auto_consent !== true) return {status:"none"};
+  if (source === "school" && (settings.school_auto_consent !== true || settings.school_web !== true)) return {status:"none"};
   const {mode, revision} = desktopCandidateConsent(settings, source, personalPerSettings);
   if (!mode || mode === "off" || !revision) return {status:"none"};
   if (personalPerSettings && (typeof body.personal_revision !== "string" || body.personal_revision.toLowerCase() !== revision))
+    return {status:"none"};
+  const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
+  // Legacy per-turn personal proposals always require review, including on a school account.
+  if (mode === "auto" && (source === "school" || personalPerSettings)
+      && (requestedWebRevision !== revision || (source === "personal" && settings.personal_web !== true)))
     return {status:"none"};
   const serial = desktopSerial(body.serial);
   const turn = desktopUUID(body.turn_id);
@@ -5397,13 +5425,12 @@ async function desktopCandidate(env, user, body) {
   const answer = desktopText(body.answer, 60000);
   if (source === "school") {
     const id = desktopUUID(body.receipt);
-    const [receipt] = await desktopRows(env, "desktop_ai_usage?select=receipt_hash,settings_revision,created_at&id=eq." + id
+    const [receipt] = await desktopRows(env, "desktop_ai_usage?select=receipt_hash,settings_revision,web_share_revision,created_at&id=eq." + id
       + "&kind=eq.chat&status=eq.complete&turn_id=eq." + turn + "&user_id=eq." + encodeURIComponent(user.id) + "&limit=1");
     if (!receipt || receipt.receipt_hash !== await desktopReceiptHash(user.id, turn, serial, context, prompt, answer))
       throw desktopError(403, "invalid_receipt", "元の学校AIの回答を確認できません。");
-    if (receipt.settings_revision !== revision || Date.now() - Date.parse(receipt.created_at) > 86400000) return {status:"none"};
+    if (receipt.settings_revision !== revision || receipt.web_share_revision !== revision || Date.now() - Date.parse(receipt.created_at) > 86400000) return {status:"none"};
   }
-  const requestedWebRevision = body.web_share_revision == null ? null : desktopUUID(body.web_share_revision);
   const claim = await callWorkerRpc(env, "desktop_ai_begin_candidate", {
     p_user:user.id, p_turn:turn, p_source:source, p_serial:serial, p_revision:revision,
     p_personal_per_settings:personalPerSettings, p_web_share_revision:requestedWebRevision
