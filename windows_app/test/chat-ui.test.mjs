@@ -106,7 +106,7 @@ test('model controls, keyboard focus, account and question isolation and accessi
   assert.equal(get('turns').querySelector('strong').textContent, '理由')
   let spoken
   window.addEventListener('asv:read', event => { spoken = event.detail.text })
-  get('turns').querySelector('button').click()
+  get('turns').querySelector('.chat-actions button').click()
   assert.equal(spoken, '理由')
   type('アカウントAの下書き')
   emit('asv:problem', problem('A01-002'))

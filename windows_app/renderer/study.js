@@ -397,7 +397,9 @@ function closeChat(focus = true) {
   window.dispatchEvent(new CustomEvent('asv:chat-closed'));
 }
 $('toggle-results').onclick = () => {
-  const show = $('lookup').hidden;
+  const chatOnly = document.body.classList.contains('chat-open') && window.innerWidth <= 780;
+  leaveNarrowChat();
+  const show = chatOnly || $('lookup').hidden;
   setLookup(show);
   if (show) $('search').focus();
 };
@@ -407,6 +409,7 @@ $('results').onclick = e => {
 };
 $('skip-to-problem').onclick = e => {
   e.preventDefault();
+  leaveNarrowChat();
   focusReadingStart();
 };
 $('results').onkeydown = e => {
@@ -503,13 +506,17 @@ $('reset-keys').onclick = () => {
   $('key-status').textContent = 'ショートカットを初期設定に戻しました。';
 };
 
+function leaveNarrowChat() {
+  if (document.body.classList.contains('chat-open') && window.innerWidth <= 780) closeChat(false);
+}
 function focusResults() {
+  leaveNarrowChat();
   setLookup(true);
   const item = activeOption();
   if (item) revealOption(true); else $('search').focus();
 }
 const handlers = {
-  search: () => { setLookup(true); $('search').focus(); }, results: focusResults,
+  search: () => { leaveNarrowChat(); setLookup(true); $('search').focus(); }, results: focusResults,
   prev: () => selectPosition(position - 1), next: () => selectPosition(position + 1),
   retry, read: readProblem, stop: () => stopReading(true), ask: openChat,
   larger: () => resize(2), smaller: () => resize(-2)
@@ -539,7 +546,7 @@ window.addEventListener('keydown', e => {
   const action = Object.keys(actions).find(id => prefs.shortcuts[id] === chord);
   if (!action) return;
   const zoom = action === 'larger' || action === 'smaller';
-  if (!zoom && (!prefs.keysEnabled || $('settings').open || $('sharing-dialog').open)) return;
+  if (!zoom && (!prefs.keysEnabled || document.querySelector('dialog[open]:not(#subject-browser)'))) return;
   if (browseDialog.open && !zoom) {
     if (action !== 'search') return;
     browseDialog.close();
@@ -612,7 +619,8 @@ $('settings-open').onclick = openSettings;
 $('settings-close').onclick = () => $('settings').close();
 $('settings').addEventListener('close', () => {
   assignment = null; refreshShortcutLabels();
-  $('settings-open').focus();
+  if (document.body.classList.contains('chat-open') && window.innerWidth <= 780) $('chat-settings-open')?.focus();
+  else $('settings-open').focus();
 });
 for (const key of ['theme','font','voice']) $(key).onchange = e => {
   prefs[key] = e.target.value; applyAppearance(); savePreferences();

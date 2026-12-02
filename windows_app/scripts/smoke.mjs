@@ -59,14 +59,84 @@ async function checkChatDisclosures(session, page) {
     contents.send('chat:changed', {type:'state', state:fixture});
   }, state);
   try {
+    await page.locator('#chat-settings-open').press('Enter');
     await checkDisclosure(page, '#chat-account', '.chat-session');
-    await checkDisclosure(page, '#chat-models', '.chat-composer');
+    await checkDisclosure(page, '#chat-models', '.chat-session');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'chat-settings-open');
   } finally {
     await session.evaluate(({BrowserWindow}, previous) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents;
       contents.ipc.removeHandler('chat:request');
       contents.send('chat:changed', {type:'state', state:previous});
     }, state);
+  }
+}
+
+async function checkReadingSpace(session, page) {
+  const original = await page.evaluate(() => window.asv.chat.invoke('state'));
+  const size = await session.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].getContentSize());
+  const appearance = await page.evaluate(() => ['size','spacing'].map(key => document.getElementById(key).value));
+  async function setAppearance(values) {
+    await page.evaluate(([size,spacing]) => {
+      for (const [key,value] of Object.entries({size,spacing})) {
+        const field = document.getElementById(key);
+        field.value = value;
+        field.dispatchEvent(new Event('change'));
+      }
+    }, values);
+  }
+  const turn = {id:'read-test',question:'この選択肢を説明してください。',state:'complete',
+    answer:Array.from({length:45},(_,index)=>'段落'+(index+1)+'。長い回答を行ごとに読みます。').join('\n\n')};
+  try {
+    await setAppearance([40,18]);
+    for (const [provider,width,height] of [['personal',1180,780],['school',700,540]]) {
+      await session.evaluate(({BrowserWindow}, {original,provider,width,height,turn}) => {
+        const win = BrowserWindow.getAllWindows()[0], contents=win.webContents;
+        win.setContentSize(width,height);
+        const state={...original,provider,threadScope:provider,activeAccountId:provider,
+          signedIn:true,canAsk:true,school:{...original.school,connected:true,eligible:true,schoolAutoConsent:true,schoolWeb:true}};
+        contents.ipc.removeHandler('chat:request');
+        contents.ipc.handle('chat:request',(_e,name) => name==='history' ? [turn] : state);
+        contents.send('chat:changed',{type:'state',state});
+      }, {original,provider,width,height,turn});
+      await page.waitForFunction(({width,provider})=>(window.innerWidth<=780)===(width<=780) &&
+        document.querySelector('#chat-title').textContent === (provider==='school'?'学校AI':'ChatGPT') &&
+        Boolean(document.querySelector('.chat-read-answer:not([hidden])')), {width,provider});
+      const ratio = await page.evaluate(()=>{
+        const region=document.querySelector('#chat-transcript');
+        const box=document.querySelector('#chat-panel').getBoundingClientRect();
+        const send=document.querySelector('#chat-send').getBoundingClientRect();
+        if (send.bottom>box.bottom+1 || region.scrollHeight<=region.clientHeight) return 0;
+        return region.clientHeight/box.height;
+      });
+      assert.ok(ratio>0.50,provider+' at 40pt: transcript should occupy most of the panel, actual '+ratio);
+      await page.locator('.chat-read-answer').press('Enter');
+      const field=page.getByRole('textbox',{name:'AIの回答',exact:true});
+      await field.waitFor();
+      assert.equal(await field.evaluate(el=>el===document.activeElement && el.selectionStart===0), true);
+      await field.press('ArrowRight');
+      assert.equal(await field.evaluate(el=>el.selectionStart),1);
+      await field.press('ArrowDown');
+      assert.ok(await field.evaluate(el=>el.selectionStart>1));
+      await field.press('Control+End');
+      // macOS maps End to scrolling; Command+ArrowDown moves the caret to the last line.
+      if (process.platform==='darwin') await field.press('Meta+ArrowDown');
+      assert.ok(await field.evaluate(el=>el.selectionStart===el.value.length && el.scrollTop>0));
+      assert.match(await field.inputValue(), /段落45/);
+      const reading = await field.evaluate(el=>({height:el.clientHeight,viewport:window.innerHeight,width:window.innerWidth}));
+      assert.ok(reading.height>reading.viewport*.60);
+      await field.press('Escape');
+      assert.equal(await page.evaluate(()=>document.activeElement.className),'chat-read-answer');
+      console.log(`Chat ${provider} ${reading.width}×${reading.viewport} at 40pt/18pt: transcript ${Math.round(ratio*100)}%, reading area ${reading.height}/${reading.viewport}px`);
+    }
+  } finally {
+    await setAppearance(appearance);
+    await session.evaluate(({BrowserWindow},{original,size})=>{
+      const win=BrowserWindow.getAllWindows()[0]; win.setContentSize(...size);
+      win.webContents.ipc.removeHandler('chat:request');
+      win.webContents.send('chat:changed',{type:'state',state:original});
+    },{original,size});
   }
 }
 
@@ -111,6 +181,7 @@ async function checkDesktopSharing(session, page) {
     contents.send('chat:changed',{type:'state',state});
   },previous);
   try {
+    await page.locator('#chat-settings-open').click();
     await page.locator('#chat-school-settings').click();
     assert.equal(await page.locator('#school-remember').isChecked(),false);
     await page.locator('#school-email').fill('demo@st.spec.ed.jp');
@@ -144,7 +215,7 @@ async function checkDesktopSharing(session, page) {
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
     assert.equal(await page.locator('#chat-provider').inputValue(),'personal');
     await page.locator('#settings-close').press('Enter');
-    assert.ok(await page.locator('#chat-models').isVisible());
+    assert.ok(await page.locator('#chat-models').isHidden());
     await page.locator('#chat-prompt').fill('元の質問');
     await page.locator('#chat-prompt').press('Enter');
     await page.getByText(/この内容で登録すると、ログインしていない人を含むWeb版・Mac版・Windows版/).waitFor();
@@ -389,6 +460,7 @@ try {
   assert.equal(await page.evaluate(async () => (await window.asv.chat.invoke('state')).signedIn),false);
   await checkChatDisclosures(current.session, page);
   await checkDesktopSharing(current.session, page);
+  await checkReadingSpace(current.session, page);
   await page.locator('#chat-close').click();
   await page.locator('#settings-open').click();
   const shortcut = page.locator('#shortcut-list [data-action=search]');

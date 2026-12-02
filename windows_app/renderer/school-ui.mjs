@@ -1,6 +1,6 @@
 // Expose a real caret to PC-Talker. Chromium prevents arrow-key navigation in
 // native read-only textareas, so protect these display fields via input events.
-function readingField(document, label, value) {
+export function readingField(document, label, value) {
   const field = document.createElement('textarea')
   field.className = 'reading-text'
   field.rows = 1

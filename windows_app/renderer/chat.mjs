@@ -1,4 +1,4 @@
-import { mountSchool, displaySharing } from './school-ui.mjs'
+import { mountSchool, displaySharing, readingField } from './school-ui.mjs'
 import { renderMarkdown, spokenMarkdown } from './chat-markdown.mjs'
 
 const efforts = { auto:'自動', none: 'なし', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '非常に高い', max: '最大' }
@@ -39,41 +39,53 @@ export function mountChat(window, panel, api) {
   const document = window.document
   panel.innerHTML = `
     <header class="chat-head">
-      <div><h2>AIに質問</h2><p id="chat-question-id"></p></div>
-      <button id="chat-close" type="button" aria-label="チャットを閉じる" title="チャットを閉じる">閉じる</button>
+      <h2 id="chat-title">AIに質問</h2>
+      <button id="chat-settings-open" type="button" aria-haspopup="dialog" aria-controls="chat-options" aria-label="チャット設定">設定</button>
+      <button id="chat-close" type="button" aria-label="チャットを閉じる">閉じる</button>
     </header>
-    <div class="chat-session">
-      <label id="chat-provider-row">使用するAI<select id="chat-provider"><option value="personal">個人のChatGPT</option><option value="school">学校のAI</option></select></label>
-      <button id="chat-school-settings" type="button">学校アカウント・Q&amp;A設定</button>
-      <details id="chat-account"><summary>アカウント</summary>
-        <label id="chat-account-row">接続先<select id="chat-account-select"></select></label>
-        <div class="chat-actions"><button id="chat-add" type="button">別のアカウントを追加</button>
-          <button id="chat-signout" type="button">サインアウト</button></div>
-      </details>
-      <div id="chat-login"><p>質問には、対応するChatGPTプランでのサインインと利用の許可が必要です。</p>
+    <dialog id="chat-options" aria-labelledby="chat-options-title">
+      <div class="dialog-header"><h2 id="chat-options-title">チャット設定</h2>
+        <button type="button" id="chat-options-close">閉じる</button></div>
+      <div class="chat-session">
+        <label id="chat-provider-row">質問に使うAI<select id="chat-provider"><option value="personal">個人のChatGPT</option><option value="school">学校のAI</option></select></label>
+        <button id="chat-school-settings" type="button">学校アカウント・Q&amp;A設定</button>
+        <button id="chat-display-settings" type="button">文字サイズ・表示設定</button>
+        <details id="chat-account"><summary>アカウント</summary>
+          <label id="chat-account-row">接続先<select id="chat-account-select"></select></label>
+          <div class="chat-actions"><button id="chat-add" type="button">別のアカウントを追加</button>
+            <button id="chat-signout" type="button">サインアウト</button></div>
+        </details>
+        <p id="chat-school-model" tabindex="0" hidden></p>
+        <details id="chat-models" hidden><summary id="chat-model-summary">モデルとエフォート</summary>
+          <label>回答モデル<select id="chat-model-select"></select></label>
+          <label id="chat-effort-row">エフォート（推論の強さ）<select id="chat-effort-select"></select></label>
+          <p id="chat-effort-fixed" hidden>このモデルではエフォートを選択できません。</p>
+          <p id="chat-model-error" role="status"></p>
+          <button id="chat-model-refresh" type="button">モデル一覧を更新</button>
+        </details>
+        <button id="chat-usage" type="button" class="chat-text-button">ChatGPTの利用状況を確認</button>
+        <p id="chat-prompt-help">Enterで質問を送信、Shift＋Enterで改行</p>
+      </div>
+    </dialog>
+    <dialog id="chat-reading" aria-labelledby="chat-reading-title">
+      <div class="dialog-header"><h2 id="chat-reading-title">回答</h2><button id="chat-reading-close" type="button">閉じる</button></div>
+    </dialog>
+    <section id="chat-transcript" tabindex="0" aria-label="この問題の会話">
+      <p id="chat-question-id"></p>
+      <div id="chat-login"><p>個人のChatGPTで質問するにはログインしてください。学校メールを使う方はチャット設定からログインできます。</p>
         <button id="chat-signin" type="button">Continue with ChatGPT</button></div>
       <div id="chat-welcome" hidden><p>このアプリの質問はChatGPTプランの利用量に含まれます。</p>
         <button id="chat-welcome-ok" type="button">確認</button></div>
-      <button id="chat-usage" type="button" class="chat-text-button">ChatGPTの利用状況を確認</button>
       <button id="chat-cancel-login" type="button" hidden>接続処理を中止</button>
       <p id="chat-state-message" role="status"></p>
-    </div>
-    <section id="chat-transcript" tabindex="0" aria-label="この問題の会話">
       <p id="chat-privacy">送信すると、問題文・選択肢・正答・解説と、この問題の会話をOpenAIに送ります。</p>
       <div id="chat-turns"></div>
     </section>
     <div class="chat-composer">
-      <p id="chat-school-model" tabindex="0" hidden></p>
-      <details id="chat-models" hidden><summary id="chat-model-summary">モデルとエフォート</summary>
-        <label>回答モデル<select id="chat-model-select"></select></label>
-        <label id="chat-effort-row">エフォート（推論の強さ）<select id="chat-effort-select"></select></label>
-        <p id="chat-effort-fixed" hidden>このモデルではエフォートを選択できません。</p>
-        <p id="chat-model-error" role="status"></p>
-        <button id="chat-model-refresh" type="button">モデル一覧を更新</button>
-      </details>
-      <label for="chat-prompt">質問を入力</label><textarea id="chat-prompt" rows="2" aria-describedby="chat-prompt-help"></textarea>
-      <div class="chat-actions chat-submit-row"><small id="chat-prompt-help">Enterで送信・Shift＋Enterで改行</small>
-        <button id="chat-send" type="button">送信</button><button id="chat-interrupt" type="button" hidden>回答を中止</button></div>
+      <div class="chat-submit-row">
+        <textarea id="chat-prompt" rows="1" aria-label="質問を入力" placeholder="質問を入力" aria-describedby="chat-prompt-help"></textarea>
+        <button id="chat-send" type="button">送信</button><button id="chat-interrupt" type="button" hidden>中止</button>
+      </div>
       <button id="chat-stop-speech" type="button" hidden>読み上げを停止</button>
       <p id="chat-notice" role="status"></p>
     </div>`
@@ -97,6 +109,10 @@ export function mountChat(window, panel, api) {
     return region.scrollHeight - region.scrollTop - region.clientHeight <= 32
   }
   const scrollLatest = () => { const region = get('transcript'); region.scrollTop = region.scrollHeight }
+  function scrollToAnswer(view) {
+    const region = get('transcript')
+    region.scrollTop += view.article.querySelector('.chat-response').getBoundingClientRect().top - region.getBoundingClientRect().top - 8
+  }
   const stopReading = () => {
     if (!get('stop-speech').hidden) {
       emit('asv:stop')
@@ -117,7 +133,7 @@ export function mountChat(window, panel, api) {
     get('send').disabled = !snapshot.canAsk || !question || !prompt.value.trim() || snapshot.busy || sendingKey !== null
     get('interrupt').hidden = !snapshot.answeringProblemId
     if (snapshot.answeringProblemId) {
-      get('interrupt').textContent = snapshot.answeringProblemId === question?.serial ? '回答を中止' : `${snapshot.answeringProblemId} の回答を中止`
+      get('interrupt').setAttribute('aria-label', `${snapshot.answeringProblemId} の回答を中止`)
     }
   }
 
@@ -129,6 +145,7 @@ export function mountChat(window, panel, api) {
     if (oldAccount !== account()) catalogAccount = null
     schoolUI?.showState(next)
     const isSchool = next.provider === 'school'
+    get('title').textContent = isSchool ? '学校AI' : 'ChatGPT'
     options(get('provider'), (next.school?.eligible || isSchool) ? [['school','学校のAI'],['personal','個人のChatGPT']] : [['personal','個人のChatGPT']], isSchool ? 'school' : 'personal')
     get('provider').disabled = next.busy || !(next.school?.eligible || isSchool)
     get('account').hidden = isSchool || !next.accounts.length
@@ -203,13 +220,30 @@ export function mountChat(window, panel, api) {
           <p class="chat-turn-status"></p><div class="chat-actions"></div><div class="chat-sharing"></div></div>`
       article.querySelector('.chat-user p').textContent = turn.question
       article.querySelector('.chat-response h3').textContent = snapshot.provider === 'school' ? '学校のAI' : 'ChatGPT'
-      view = { article, body: article.querySelector('.chat-markdown'), status: article.querySelector('.chat-turn-status'),
+      const reader = document.createElement('button')
+      reader.type = 'button'
+      reader.className = 'chat-read-answer'
+      reader.textContent = '広く読む'
+      reader.setAttribute('aria-label','回答を広く開いてカーソルで読む')
+      reader.hidden = true
+      article.querySelector('.chat-response h3').after(reader)
+      reader.addEventListener('click', () => {
+        const dialog = get('reading')
+        const field = readingField(document,'AIの回答',spokenMarkdown(document,view.turn.answer))
+        dialog.querySelector('textarea')?.remove()
+        dialog.append(field)
+        dialog.showModal()
+        field.focus()
+        field.setSelectionRange(0,0)
+      })
+      view = { article, reader, body: article.querySelector('.chat-markdown'), status: article.querySelector('.chat-turn-status'),
         buttons: article.querySelector('.chat-response .chat-actions'), turn: null }
       views.set(turn.id, view)
       get('turns').append(article)
     }
     const last = view.turn
     view.turn = turn
+    view.reader.hidden = !turn.answer || turn.state === 'receiving'
     if (last?.answer !== turn.answer) updateAnswerNodes(view.body, renderMarkdown(document, turn.answer))
     if (last?.state !== turn.state) {
       view.status.textContent = turn.state === 'interrupted' ? turn.error || '回答を中止しました。' : turn.state === 'receiving' && !turn.answer ? '回答を作成中…' : ''
@@ -249,6 +283,7 @@ export function mountChat(window, panel, api) {
     const nextKey = key(id)
     if (nextKey === currentKey && !force) return
     if (currentKey !== nextKey) {
+      if (get('reading').open) get('reading').close()
       stopReading()
       prompt.value = drafts.get(nextKey) || ''
       announce('')
@@ -257,7 +292,7 @@ export function mountChat(window, panel, api) {
     views.clear()
     get('turns').replaceChildren()
     get('privacy').hidden = false
-    get('question-id').textContent = question ? [id, question.subject].filter(Boolean).join('　') : '問題を選んでください。'
+    get('question-id').textContent = id || ''
     const generation = ++historyGeneration
     const received = new Map()
     activeHistory = received
@@ -272,7 +307,9 @@ export function mountChat(window, panel, api) {
       get('turns').replaceChildren()
       for (const turn of ordered.values()) showTurn(turn)
       get('privacy').hidden = ordered.size > 0
-      scrollLatest()
+      const latest = Array.from(views.values()).at(-1)
+      if (latest?.turn.answer) scrollToAnswer(latest)
+      else scrollLatest()
     } catch (error) {
       if (generation === historyGeneration) announce(errorMessage(error))
     } finally {
@@ -329,6 +366,8 @@ export function mountChat(window, panel, api) {
     activeHistory = null
     ++historyGeneration
     currentKey = undefined
+    if (get('reading').open) get('reading').close()
+    if (get('options').open) get('options').close()
     stopReading()
   }
   function close() {
@@ -365,9 +404,7 @@ export function mountChat(window, panel, api) {
     get('privacy').hidden = true
     if (follow) {
       if (turn.state === 'complete') {
-        const region = get('transcript')
-        const answer = views.get(turn.id).article.querySelector('.chat-response')
-        region.scrollTop += answer.getBoundingClientRect().top - region.getBoundingClientRect().top - 8
+        scrollToAnswer(views.get(turn.id))
       } else scrollLatest()
     }
     if (turn.state === 'complete' && !turn.sharing) announce('AIの回答を受信しました。', true)
@@ -377,7 +414,19 @@ export function mountChat(window, panel, api) {
   window.addEventListener('asv:chat', event => void open(event.detail))
   window.addEventListener('asv:chat-closed', () => { if (expanded) endView() })
   get('provider').addEventListener('change', event => void act('provider',{id:event.target.value}))
-  get('school-settings').addEventListener('click', () => schoolUI?.openSettings())
+  get('settings-open').addEventListener('click', () => get('options').showModal())
+  get('options-close').addEventListener('click', () => get('options').close())
+  get('display-settings').addEventListener('click', () => {
+    get('options').close()
+    document.getElementById('settings-open').click()
+    document.getElementById('size').focus()
+  })
+  get('reading-close').addEventListener('click', () => get('reading').close())
+  get('reading').addEventListener('close', () => get('reading').querySelector('textarea')?.remove())
+  get('school-settings').addEventListener('click', () => {
+    get('options').close()
+    schoolUI?.openSettings()
+  })
   get('close').addEventListener('click', close)
   get('signin').addEventListener('click', () => void signIn(false))
   get('add').addEventListener('click', () => void signIn(true))
@@ -401,6 +450,7 @@ export function mountChat(window, panel, api) {
     void send()
   })
   panel.addEventListener('keydown', event => {
+    if (event.target.closest('dialog[open]')) return
     if (event.key === 'Escape' && !event.isComposing && !composing && event.target.tagName !== 'SELECT') {
       event.stopPropagation()
       event.preventDefault()
