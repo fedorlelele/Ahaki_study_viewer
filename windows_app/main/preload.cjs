@@ -8,6 +8,10 @@ function subscribe(channel, listener) {
 }
 
 contextBridge.exposeInMainWorld('asv', {
+  menu: process.platform === 'win32' ? {
+    subscribe: fn => subscribe('menu:command',fn),
+    update: state => ipcRenderer.invoke('menu:state',state)
+  } : null,
   answers: {upload: (anonId, events) => ipcRenderer.invoke('answers:upload', anonId, events)},
   home: () => ipcRenderer.invoke('study:home'),
   deepDive: serial => ipcRenderer.invoke('study:deep-dive', serial),

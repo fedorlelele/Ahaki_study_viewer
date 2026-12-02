@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {_electron} from 'playwright-core';
 import electron from 'electron';
+import {checkNativeMenu} from './menu-smoke.mjs';
 
 const executable = process.argv[2];
 const profile = await mkdtemp(join(tmpdir(),'asv-window-qa-'));
@@ -239,13 +240,26 @@ async function checkDesktopSharing(session, page) {
     const panel = page.locator('.public-qa');
     await page.locator('#community-open').press('Enter');
     await panel.getByRole('textbox',{name:'質問 5',exact:true}).waitFor();
-    assert.deepEqual(await panel.locator('.qa-field:first-of-type textarea').evaluateAll(fields=>fields.map(field=>field.value)),
+    assert.deepEqual(await panel.locator('.qa-question-line textarea').evaluateAll(fields=>fields.map(field=>field.value)),
       ['共有する質問ですか？','旧Webの質問','教材の質問ですか？','同時刻の教材2','時刻なし']);
-    for (const [index,origin,expected] of [[1,'利用者の質問から生成','公開する回答です。'],[3,'事前に自動生成','教材の回答です。']]) {
-      const article = panel.getByRole('article').filter({has:page.getByRole('heading',{name:'Q&A ' + index + '　' + origin,exact:true})});
+    for (const [index,badge,origin,expected] of [[1,'ユーザー','利用者の質問から生成','公開する回答です。'],[3,'事前','事前に自動生成','教材の回答です。']]) {
+      const article = panel.getByRole('article').filter({has:page.getByRole('heading',{name:'質問 '+index,exact:true})});
+      const question = article.getByRole('textbox',{name:'質問 '+index,exact:true});
       await article.waitFor();
-      assert.deepEqual(await article.locator('.qa-field > strong').allTextContents(),['質問','回答']);
-      assert.ok(await article.evaluate(el => parseFloat(getComputedStyle(el.querySelector('h3')).fontSize) < parseFloat(getComputedStyle(el.querySelector('textarea')).fontSize)));
+      assert.deepEqual(await article.locator('.qa-field > :is(strong,h3)').allTextContents(),['質問','回答']);
+      assert.equal(await question.getAttribute('aria-description'),origin);
+      assert.equal(await article.locator('.qa-origin').innerText(),badge);
+      assert.ok(await article.locator('.qa-origin').evaluate(el => {
+        const text = document.createRange();
+        text.selectNodeContents(el.previousSibling);
+        const last = Array.from(text.getClientRects()).at(-1), pill = el.getBoundingClientRect();
+        return getComputedStyle(el).visibility === 'visible' && getComputedStyle(el).borderTopStyle === 'solid'
+          && parseFloat(getComputedStyle(el).fontSize) < parseFloat(getComputedStyle(el.parentElement).fontSize)
+          && Math.abs(pill.left-last.right) < 12 && pill.top < last.bottom && pill.bottom > last.top;
+      }));
+      await question.press('Home');
+      await question.press('ArrowRight');
+      assert.equal(await question.evaluate(el => el.selectionStart),1);
       const answer = panel.getByRole('textbox',{name:'回答 '+index,exact:true});
       assert.equal(await answer.inputValue(),expected);
       await answer.press('Home');
@@ -441,6 +455,7 @@ try {
   current = await launch();
   const {page,errors} = current;
   assert.equal(await page.locator('#serial').innerText(),'A01-001');
+  await checkNativeMenu(current.session, page);
   const count=await page.locator('#result-count').innerText();
   assert.ok(parseInt(count.replaceAll(',',''),10)>10000,count);
   const originalSize = await current.session.evaluate(({BrowserWindow}) => {

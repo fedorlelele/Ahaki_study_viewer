@@ -94,7 +94,10 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   for (const id of ['case','stem']) $(id).scrollIntoView = options => revealed.push([id, options.block]);
   const update = {status:'current',message:'最新版を使用中です。'};
   let remoteSnapshot = null;
-  w.asv = {home:async()=>dataset,speech:{speak:async x=>spoken.push(x),stop:async()=>{ speechStops++; },voices:async()=>[],
+  let runMenu, menuState;
+  w.asv = {home:async()=>dataset,
+    menu:{subscribe(fn){runMenu=fn;},update:async state=>{menuState=state;}},
+    speech:{speak:async x=>spoken.push(x),stop:async()=>{ speechStops++; },voices:async()=>[],
     dictionary:async()=>({count:0}),importDictionary:async()=>({count:3})},
     syncQuestions:async()=>({snapshot:remoteSnapshot,syncedAt:'2026-11-27T01:00:00Z'}),
     updates:{subscribe(){},status:async()=>({status:'idle'}),check:async()=>update}};
@@ -110,6 +113,15 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   const change = (id,value) => { $(id).value=value; $(id).dispatchEvent(new w.Event('change')); };
   assert.equal($('serial').textContent,'A01-001');
   assert.equal($('results').children.length,2);
+  assert.ok(menuState.enabled.includes('choice1') && !menuState.enabled.includes('prev'));
+  runMenu('search');
+  runMenu('settings');
+  await Promise.resolve();
+  assert.ok($('settings').open && !menuState.enabled.includes('next'));
+  runMenu('next');
+  assert.equal($('serial').textContent,'A01-001');
+  $('settings-close').click();
+  assert.equal(d.activeElement.id,'search');
   const composition = new w.InputEvent('beforeinput', {bubbles:true, cancelable:true, inputType:'insertText'});
   assert.equal($('stem').dispatchEvent(composition), false);
   $('stem').value = '変換中の入力';
@@ -118,6 +130,7 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   $('read').click();
   key(w,'3',{ctrlKey:true});
   assert.equal(speechStops,1);
+  assert.ok(menuState.enabled.includes('retry') && !menuState.enabled.includes('choice1'));
   assert.equal(d.activeElement.id,'feedback'); assert.equal($('feedback').textContent,'正解');
   assert.equal($('key-answer').value, '正答　2・3');
   assert.equal($('answer-note').value, '通常の注記');
@@ -166,6 +179,12 @@ test('study renderer searches, grades, retries, navigates with keyboard and uses
   $('shortcut-list').querySelector('[data-action=search]').click(); key(w,'k',{ctrlKey:true,altKey:true});
   $('settings-close').click(); key(w,'k',{ctrlKey:true,altKey:true}); assert.equal(d.activeElement.id,'search');
   assert.equal(JSON.parse(w.localStorage.getItem('asv.windows.preferences.v1')).shortcuts.search,'Ctrl+Alt+K');
+  assert.equal(menuState.shortcuts.search,'Ctrl+Alt+K');
+  $('keys-enabled').checked=false; $('keys-enabled').dispatchEvent(new w.Event('change'));
+  assert.equal(menuState.shortcuts.search,undefined);
+  runMenu('results');
+  assert.equal(d.activeElement.getAttribute('role'),'option');
+  $('keys-enabled').checked=true; $('keys-enabled').dispatchEvent(new w.Event('change'));
   change('subject','医療概論');
   change('subtopic','現代の医療');
   $('stem').focus();

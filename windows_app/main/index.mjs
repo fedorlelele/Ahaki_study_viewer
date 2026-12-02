@@ -8,6 +8,7 @@ import {createDesktopChat} from './desktop-chat.mjs';
 import {createSpeech} from './speech.mjs';
 import {createUpdater} from './updates.mjs';
 import {uploadAnswers} from './answer-upload.mjs';
+import {installStudyMenu} from './menu.mjs';
 
 const page = 'asv://local/renderer/index.html';
 protocol.registerSchemesAsPrivileged([{scheme:'asv',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
@@ -38,13 +39,16 @@ function start() {
   });
   session.defaultSession.setPermissionRequestHandler((_contents,_perm,cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
-  Menu.setApplicationMenu(null);
-  window = new BrowserWindow({width:1320,height:850,minWidth:640,minHeight:480,title:'ASV',show:false,
+  window = new BrowserWindow({width:1320,height:850,minWidth:640,minHeight:480,title:'ASV',show:false,autoHideMenuBar:false,
     backgroundColor:'#182529',webPreferences:{preload:join(root,'main','preload.cjs'),contextIsolation:true,
       nodeIntegration:false,sandbox:true,webSecurity:true,webviewTag:false}});
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
   window.webContents.on('will-navigate', (event,url) => { if (url.split('#')[0] !== page) event.preventDefault(); });
   const send = (channel, data) => { if (window && !window.isDestroyed()) window.webContents.send(channel,data); };
+  if (process.platform === 'win32') {
+    const updateMenu = installStudyMenu(Menu, id => send('menu:command',id));
+    handle('menu:state',updateMenu);
+  } else Menu.setApplicationMenu(null);
   speech = createSpeech({userData, chooseFile:async () => {
     const result = await dialog.showOpenDialog(window,{title:'理療科用読み辞書を読み込む',properties:['openFile'],
       filters:[{name:'読み辞書（Jukugo.usr）',extensions:['usr']},{name:'すべてのファイル',extensions:['*']}]});

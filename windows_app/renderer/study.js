@@ -178,6 +178,7 @@ function revealOption(focus) {
 }
 
 function renderReader() {
+  refreshNativeMenu();
   const q = selected();
   $('problem').hidden = !q;
   $('skip-to-problem').hidden = !q;
@@ -462,6 +463,7 @@ function applyAppearance() {
   $('larger').disabled = prefs.size >= 40;
   $('size').value = prefs.size;
   fitChat();
+  refreshNativeMenu();
 }
 function resize(by) {
   prefs.size = bounded(prefs.size + by, 14, 40, defaults.size);
@@ -483,6 +485,7 @@ function refreshShortcutLabels() {
     el.querySelector('.shortcut-key').textContent = chord;
     el.setAttribute('aria-label', actions[id][0] + 'のキー割り当て。' + chord);
   }
+  refreshNativeMenu();
 }
 for (const [id, [label]] of Object.entries(actions)) {
   const button = node('button', '', 'shortcut-line');
@@ -521,6 +524,70 @@ const handlers = {
   retry, read: readProblem, stop: () => stopReading(true), ask: openChat,
   larger: () => resize(2), smaller: () => resize(-2)
 };
+function runStudyAction(id) {
+  if (id.startsWith('choice')) answer(Number(id.slice(-1)));
+  else handlers[id]();
+}
+
+function enabledMenuCommands() {
+  const enabled = ['stop'];
+  if (prefs.size < 40) enabled.push('larger');
+  if (prefs.size > 14) enabled.push('smaller');
+  if (document.querySelector('dialog[open]')) return enabled;
+  enabled.push('settings','updates','lookup','search');
+  if (index.length) enabled.push('browse');
+  const q = selected();
+  if (q) {
+    enabled.push('results','problem','read','ask','community','deep');
+    if (position > 0) enabled.push('prev');
+    if (position < results.length - 1) enabled.push('next');
+    if (validChoice(q, answers[q.serial])) enabled.push('retry');
+    else for (let n = 1; n <= Math.min(4,q.choices.length); n++) enabled.push('choice'+n);
+  }
+  return enabled;
+}
+function refreshNativeMenu() {
+  if (!api.menu) return;
+  const shortcuts = prefs.keysEnabled ? prefs.shortcuts : {larger:prefs.shortcuts.larger, smaller:prefs.shortcuts.smaller};
+  void api.menu.update({enabled:enabledMenuCommands(), shortcuts}).catch(reportError);
+}
+let settingsReturnFocus;
+if (api.menu) {
+  api.menu.subscribe(id => {
+    if (!enabledMenuCommands().includes(id)) return;
+    if (id === 'settings' || id === 'updates') {
+      settingsReturnFocus = document.activeElement;
+      openSettings();
+      if (id === 'updates') {
+        $('check-update').focus();
+        $('check-update').click();
+      }
+    } else if (id === 'browse') {
+      leaveNarrowChat();
+      setLookup(true);
+      $('browse-open').focus();
+      $('browse-open').click();
+    } else if (id === 'problem') {
+      leaveNarrowChat();
+      focusReadingStart();
+    } else if (id === 'lookup') {
+      $('toggle-results').click();
+      if ($('lookup').hidden) focusReadingStart();
+    } else if (id === 'community' || id === 'deep') {
+      leaveNarrowChat();
+      const button = $(id+'-open');
+      button.focus();
+      if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    } else {
+      if (['prev','next','retry'].includes(id) || id.startsWith('choice')) leaveNarrowChat();
+      runStudyAction(id);
+    }
+  });
+  // Covers dialogs opened by the study, account, sharing and chat readers.
+  new window.MutationObserver(changes => {
+    if (changes.some(change => change.target.tagName === 'DIALOG')) refreshNativeMenu();
+  }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
+}
 window.addEventListener('keydown', e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (assignment && $('settings').open) {
@@ -553,8 +620,7 @@ window.addEventListener('keydown', e => {
   }
   e.preventDefault();
   if (e.repeat && !zoom) return;
-  if (action.startsWith('choice')) answer(Number(action.slice(-1)));
-  else handlers[action]();
+  runStudyAction(action);
 }, true);
 
 function paintUpdate(update) {
@@ -619,8 +685,10 @@ $('settings-open').onclick = openSettings;
 $('settings-close').onclick = () => $('settings').close();
 $('settings').addEventListener('close', () => {
   assignment = null; refreshShortcutLabels();
-  if (document.body.classList.contains('chat-open') && window.innerWidth <= 780) $('chat-settings-open')?.focus();
+  if (settingsReturnFocus && settingsReturnFocus !== document.body && settingsReturnFocus.isConnected && !settingsReturnFocus.closest('[hidden]')) settingsReturnFocus.focus();
+  else if (document.body.classList.contains('chat-open') && window.innerWidth <= 780) $('chat-settings-open')?.focus();
   else $('settings-open').focus();
+  settingsReturnFocus = null;
 });
 for (const key of ['theme','font','voice']) $(key).onchange = e => {
   prefs[key] = e.target.value; applyAppearance(); savePreferences();

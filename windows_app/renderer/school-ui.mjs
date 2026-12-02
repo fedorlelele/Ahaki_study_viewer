@@ -20,12 +20,30 @@ export function readingField(document, label, value) {
   return field
 }
 
-function qaFields(document, item, questionLabel, answerLabel) {
+function qaFields(document, item, questionLabel, answerLabel, origin) {
   return [['質問',questionLabel,item.question],['回答',answerLabel,item.answer]].map(([heading,label,text]) => {
-    const group = document.createElement('label'), title = document.createElement('strong')
+    const showOrigin = heading === '質問' && origin
+    const group = document.createElement(showOrigin ? 'div' : 'label'), title = document.createElement(showOrigin ? 'h3' : 'strong')
+    const field = readingField(document,label,text)
     group.className = 'qa-field'
     title.textContent = heading
-    group.append(title,readingField(document,label,text))
+    group.append(title)
+    if (showOrigin) {
+      title.setAttribute('aria-label',label)
+      field.setAttribute('aria-description',origin.description)
+      // Keep the native textarea and its caret. The second grid layer follows the
+      // same line breaks so the badge can sit immediately after its last character.
+      const line = document.createElement('span'), layout = document.createElement('span')
+      const badge = document.createElement('span')
+      line.className = 'qa-question-line'
+      layout.className = 'reading-text qa-question-layout'
+      layout.setAttribute('aria-hidden','true')
+      badge.className = 'qa-origin'
+      badge.textContent = origin.label
+      layout.append(text,badge)
+      line.append(field,layout)
+      group.append(line)
+    } else group.append(field)
     return group
   })
 }
@@ -195,11 +213,10 @@ export function mountSchool(window, invoke, receive) {
         // For equal or unknown dates, keep the source's order (including the order within a prepared set).
         items.sort((left,right) => left.date === right.date ? 0 : right.date - left.date)
         for (const [i,{item,origin,collection}] of items.entries()) {
-          const article = doc.createElement('article'), title = doc.createElement('h3')
-          title.className = 'qa-origin'
-          title.setAttribute('aria-label','Q&A ' + (i + 1) + '　' + origin)
-          title.textContent = collection === 'beginner' ? '事前生成' : '利用者の質問'
-          article.append(title,...qaFields(doc,item,'質問 ' + (i+1),'回答 ' + (i+1)))
+          const article = doc.createElement('article')
+          article.append(...qaFields(doc,item,'質問 ' + (i+1),'回答 ' + (i+1), {
+            label:collection === 'beginner' ? '事前' : 'ユーザー', description:origin
+          }))
           if (collection === 'community' && (item.can_withdraw || item.mine)) {
             const undo = doc.createElement('button')
             undo.type = 'button'
