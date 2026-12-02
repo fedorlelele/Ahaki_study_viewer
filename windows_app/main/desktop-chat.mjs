@@ -41,14 +41,13 @@ export function createDesktopChat(options) {
   }
   function state() {
     const base = schoolRoute() ? {...blank, modelId:profile?.default_model || null, effort:profile?.default_effort || 'auto',
-      activeAccountId:identity(), signedIn:profile?.eligible === true, canAsk:profile?.eligible === true && profile.school_auto_consent === true, busy:!!operation, answeringProblemId:operation?.problemId || null} : personalState
+      activeAccountId:identity(), signedIn:profile?.eligible === true, canAsk:sharingEnabled('school'), busy:!!operation, answeringProblemId:operation?.problemId || null} : personalState
     return {...base, busy:!!base.busy || authBusy, provider:schoolRoute() ? 'school' : 'personal',
       school:{connected:!!scope(), verified:!!profile, eligible:profile?.eligible === true, email:profile?.email || school.saved?.email || '', userId:scope(),
-        otpEmail:school.otpEmail || '', mode:profile?.mode ?? null, personalMode:personalSettings()?.personal_mode ?? null, schoolAutoConsent:profile?.school_auto_consent === true,
+        otpEmail:school.otpEmail || '', mode:profile?.mode ?? null, personalMode:personalSettings()?.personal_mode ?? null, schoolAutoConsent:sharingEnabled('school'),
         schoolWeb:profile?.school_web ?? null, personalWeb:personalSettings()?.personal_web ?? null,
         personalUsesSchool:usesSchoolAccount(), personalAccountId:personalState.signedIn ? personalState.activeAccountId : null,
         personalWebAvailable:!!guestConnection() || (usesSchoolAccount() && Object.hasOwn(profile,'personal_web')),
-        webSettingsAvailable:!!profile && Object.hasOwn(profile,'school_web') && Object.hasOwn(profile,'personal_web'),
         personalSettingsAvailable:!!guestConnection() || (usesSchoolAccount() && Object.hasOwn(profile, 'personal_revision') && Object.hasOwn(profile, 'personal_mode')), busy:authBusy, status},
       threadScope:JSON.stringify([scope(),schoolRoute() ? 'school' : 'personal', identity()]),
       status:schoolRoute() ? status : base.status}
@@ -116,9 +115,10 @@ export function createDesktopChat(options) {
   }
   function requireSchool() { if (!profile?.eligible || !scope()) throw new Error('学校アカウントを確認してください。') }
   function sharingEnabled(source) {
-    if (source === 'school') return usesSchoolAccount() && profile.school_auto_consent === true
-    const mode = personalSettings()?.personal_mode
-    return mode === 'auto' || mode === 'review'
+    if (source === 'school') return usesSchoolAccount() && profile.mode === 'auto' && profile.school_auto_consent === true
+      && profile.school_web === true && !!profile.school_revision
+    const settings = personalSettings()
+    return !!settings?.personal_revision && (settings.personal_mode === 'review' || (settings.personal_mode === 'auto' && settings.personal_web === true))
   }
   function webRevision(source) {
     const settings = source === 'school' ? profile : personalSettings()
@@ -181,7 +181,7 @@ export function createDesktopChat(options) {
   }
   async function schoolAnswer(payload) {
     requireSchool(); checkIdle()
-    if (!sharingEnabled('school')) throw new Error('学校のAIを利用するには、設定でQ&Aの自動登録に同意してください。')
+    if (!sharingEnabled('school')) throw new Error('学校のAIを利用するには、設定でQ&Aの自動登録とWeb版・Mac版・Windows版への公開に同意してください。')
     const serial = required(payload.problemId), prompt = required(payload.prompt), context = required(payload.context)
     if (prompt.length > 60000) throw new Error('質問を60,000文字以内にしてください。')
     const history = thread(serial), messages = [{role:'user',content:prompt}]
@@ -276,6 +276,7 @@ export function createDesktopChat(options) {
         const source = payload.source || 'school', mode = payload.mode
         if (!choose.has(mode) || !['school','personal'].includes(source)) throw new Error('登録方法を選んでください。')
         if (payload.webShare !== undefined && typeof payload.webShare !== 'boolean') throw new Error('Web版の掲載設定を確認してください。')
+        if (mode === 'auto' && payload.webShare !== true) throw new Error('自動登録にはWeb版・Mac版・Windows版への公開に同意してください。')
         const web = mode !== 'off' && payload.webShare === true
         const guest = source === 'personal' && guestConnection()
         const current = generation
@@ -307,9 +308,9 @@ export function createDesktopChat(options) {
               }
               body.school_auto_consent = payload.schoolAutoConsent
             }
-            if (payload.webShare !== undefined) body.web_share = web
+            body.web_share = web
             const result = await school.request('/settings', {body})
-            if ('web_share' in body && result[source + '_web'] !== web) throw new Error('Web版の掲載設定を確認できませんでした。')
+            if (result[source + '_web'] !== web) throw new Error('Web版の掲載設定を確認できませんでした。')
             if (source === 'school' && result.school_auto_consent !== payload.schoolAutoConsent) throw new Error('学校のAIの利用同意を確認できませんでした。')
             if (current === generation && profile) { ++settingVersion; applyProfile({...profile,...result}) }
           }

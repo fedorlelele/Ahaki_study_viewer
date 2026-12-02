@@ -74,7 +74,7 @@ async function checkDesktopSharing(session, page) {
   const previous = await page.evaluate(() => window.asv.chat.invoke('state'));
   await session.evaluate(({BrowserWindow}, original) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const school = {...original.school,connected:false,eligible:false,mode:null,schoolAutoConsent:false,personalMode:null,personalSettingsAvailable:false,webSettingsAvailable:true,personalWebAvailable:true,schoolWeb:null,personalWeb:null};
+    const school = {...original.school,connected:false,eligible:false,mode:null,schoolAutoConsent:false,personalMode:null,personalSettingsAvailable:false,personalWebAvailable:true,schoolWeb:null,personalWeb:null};
     const state = {...original,provider:'personal',school};
     const item = {id:'example',question:'共有する質問ですか？',answer:'公開する回答です。'};
     const turn = {id:'personal-turn',state:'complete',question:'元の質問',answer:'元の回答'};
@@ -126,7 +126,8 @@ async function checkDesktopSharing(session, page) {
     assert.equal(await page.locator('#school-auto-consent').isChecked(),false);
     await page.locator('#school-auto-consent').check();
     assert.match(await page.locator('#sharing-explanation').innerText(),/全利用者/);
-    assert.equal(await page.locator('#sharing-web').isChecked(),false);
+    assert.ok(await page.locator('#sharing-web').isHidden());
+    assert.match(await page.locator('#sharing-save').innerText(),/公開に同意/);
     await page.locator('#sharing-save').press('Enter');
     await page.locator('#sharing-dialog').waitFor({state:'hidden'});
     assert.match(await page.locator('#chat-school-model').textContent(),/school-model.*低/);

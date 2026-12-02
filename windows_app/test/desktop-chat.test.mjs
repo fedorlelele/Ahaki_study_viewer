@@ -8,10 +8,9 @@ import {readFileSync} from 'node:fs'
 import {displaySharing, mountSchool} from '../renderer/school-ui.mjs'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
-function fixture(initialMode = null, {legacy = false, eligible = true, preferred} = {}) {
+function fixture(initialMode = null, {legacy = false, eligible = true, preferred, schoolConsent = false, schoolWeb = null, personalMode = null, personalWeb = null} = {}) {
   const calls = [], events = [], personalScopes = [], accounts = new Map(), guestStates = new Map()
-  let mode = initialMode, personalMode = null, revision = null, schoolRevision = randomUUID(), saved = null
-  let schoolWeb = null, personalWeb = null, schoolConsent = false
+  let mode = initialMode, revision = personalMode ? randomUUID() : null, schoolRevision = randomUUID(), saved = null
   const profile = () => ({user_id:saved.userId, email:saved.email, eligible, mode, ...(preferred ? {preferred_provider:preferred} : {}), ...(legacy ? {} : {school_auto_consent:schoolConsent,personal_mode:personalMode,personal_revision:revision,school_web:schoolWeb,personal_web:personalWeb,school_revision:schoolRevision}),
     models:[{id:'school-model',efforts:['auto','low','high']}],default_model:'school-model',default_effort:'low'})
   const school = {
@@ -107,7 +106,7 @@ test('学校のAIは今回の自動登録同意が必須で旧設定を引き継
     await assert.rejects(service.handle('schoolSettings',{mode:'auto'}),/同意/)
     await assert.rejects(service.handle('schoolSettings',{mode:'review',schoolAutoConsent:true}),/同意/)
     assert.ok(!calls.some(c=>c.path==='/chat'))
-    await service.handle('schoolSettings',{source:'school',mode:'auto',schoolAutoConsent:true,webShare:false})
+    await service.handle('schoolSettings',{source:'school',mode:'auto',schoolAutoConsent:true,webShare:true})
     await assert.rejects(service.handle('selectEffort',{effort:'high'}),/学校が設定/)
     await assert.rejects(service.handle('selectModel',{id:'school-model'}),/学校が設定/)
     await send('なぜ？'); await send('その理由は？')
@@ -128,7 +127,7 @@ test('個人のChatGPTは独立の確認後にだけ、その送信時に確認�
   await service.handle('signIn')
   await send('設定前の個人チャット')
   assert.equal(calls.length,0)
-  const choose = mode => service.handle('schoolSettings',{source:'personal',mode})
+  const choose = mode => service.handle('schoolSettings',{source:'personal',mode,webShare:mode === 'auto'})
   await choose('review')
   assert.equal((await service.handle('state')).school.mode,'auto')
   await send('個人での質問')
@@ -163,19 +162,22 @@ test('個人のChatGPTは独立の確認後にだけ、その送信時に確認�
 })
 
 test('Web掲載はAIごとに同意後の新規ターンと、表示した公開候補の承認に紐づく',async () => {
-  const {service,calls,login,send,history} = fixture('review')
+  const {service,calls,login,send} = fixture('auto',{schoolConsent:true,schoolWeb:false,personalMode:'auto',personalWeb:false})
   await login()
   const configure = (source,webShare) => service.handle('schoolSettings',source === 'school'
     ? {source,mode:'auto',schoolAutoConsent:true,webShare} : {source,mode:'review',webShare})
-  await configure('school',false)
-  await send('Web同意前')
-  assert.equal(calls.find(c=>c.path==='/chat').body.web_share_revision,undefined)
+  assert.equal((await service.handle('state')).canAsk,false)
+  await assert.rejects(configure('school',false),/Web版/)
+  await assert.rejects(send('Web同意前'),/同意/)
+  assert.ok(!calls.some(c=>c.path==='/chat'))
   await configure('school',true)
-  assert.equal((await service.handle('state')).school.personalWeb,null)
+  assert.equal((await service.handle('state')).school.personalWeb,false)
   await send('学校での同意後')
   const chat = calls.filter(c=>c.path==='/chat').at(-1)
   assert.ok(chat.body.web_share_revision)
   await service.handle('provider',{id:'personal'}); await service.handle('signIn')
+  await send('旧自動登録からの個人質問')
+  assert.ok(!calls.some(c=>c.path==='/candidate'))
   await configure('personal',true)
   await send('個人での同意後')
   const personal = calls.filter(c=>c.path==='/candidate').at(-1).body
@@ -187,10 +189,23 @@ test('Web掲載はAIごとに同意後の新規ターンと、表示した公開
   assert.equal((await service.handle('state')).school.schoolWeb,true)
 })
 
+test('3媒体への同意済み設定は新しい同意操作なしで引き継げる',async () => {
+  const {service,calls,login,send} = fixture('auto',{schoolConsent:true,schoolWeb:true,personalMode:'auto',personalWeb:true})
+  assert.ok((await login()).canAsk)
+  await send('学校のAI')
+  assert.ok(calls.find(c=>c.path==='/chat').body.web_share_revision)
+  await service.handle('provider',{id:'personal'}); await service.handle('signIn')
+  await send('個人のChatGPT')
+  const candidate = calls.find(c=>c.path==='/candidate').body
+  assert.ok(candidate.web_share_revision)
+  assert.equal(candidate.web_share_revision,candidate.personal_revision)
+  assert.ok(!calls.some(c=>c.path==='/settings'))
+})
+
 test('旧サーバーでは学校設定の候補に個人の会話を送らない',async () => {
   const {service,login,send,calls} = fixture('auto',{legacy:true})
   await login(); await service.handle('provider',{id:'personal'}); await service.handle('signIn')
-  await assert.rejects(service.handle('schoolSettings',{source:'personal',mode:'auto'}))
+  await assert.rejects(service.handle('schoolSettings',{source:'personal',mode:'auto',webShare:true}))
   await send('学校のAIには送らない質問')
   assert.deepEqual(calls,[])
 })
@@ -200,7 +215,7 @@ test('ChatGPTのみで三種類を選べ、候補の短文だけを本人の鍵�
     const {service,login,send,calls,history} = fixture(null,{eligible:false})
     if (asvLogin) await login()
     await service.handle('signIn')
-    const choose = (mode,webShare=false) => service.handle('schoolSettings',{source:'personal',mode,webShare})
+    const choose = (mode,webShare=mode === 'auto') => service.handle('schoolSettings',{source:'personal',mode,webShare})
     assert.equal((await service.handle('state')).school.personalSettingsAvailable,true)
     await send('設定前の私的な質問')
     await choose('off'); await send('登録しない私的な質問')
@@ -338,12 +353,12 @@ test('初回の確認は自動登録を選択し、個人のQ&Aは全文をカ�
   const ui = mountSchool(window,async(name,args) => {
     calls.push({name,args}); return {provider:args.source,school:{...school,mode:'auto',personalMode:args.source === 'personal' ? args.mode : null}}
   },s=>ui.showState(s))
-  const school = {connected:true,eligible:true,userId:'s',email:'school@example',mode:null,personalMode:null,personalUsesSchool:true,personalSettingsAvailable:true,webSettingsAvailable:true,personalWebAvailable:true,schoolWeb:null,personalWeb:null}
+  const school = {connected:true,eligible:true,userId:'s',email:'school@example',mode:null,personalMode:null,personalUsesSchool:true,personalSettingsAvailable:true,personalWebAvailable:true,schoolWeb:null,personalWeb:null}
   ui.showState({school,provider:'school'})
   assert.equal(dialog.open,true)
   assert.equal(doc.querySelector('#sharing-mode').value,'auto')
   assert.match(dialog.textContent,/全利用者/)
-  assert.equal(doc.querySelector('#sharing-web').checked,false)
+  assert.ok(doc.querySelector('#review-web-row').hidden)
   assert.equal(doc.querySelector('#sharing-mode-row').hidden,true)
   assert.match(dialog.textContent,/自動登録への同意が必要/)
   assert.equal(doc.querySelector('#school-auto-consent').checked,false)
@@ -353,14 +368,17 @@ test('初回の確認は自動登録を選択し、個人のQ&Aは全文をカ�
   doc.querySelector('#sharing-save').click()
   await tick()
   assert.equal(dialog.open,false)
-  assert.deepEqual(calls[0].args,{source:'school',mode:'auto',schoolAutoConsent:true,webShare:false})
+  assert.deepEqual(calls[0].args,{source:'school',mode:'auto',schoolAutoConsent:true,webShare:true})
   ui.showState({provider:'personal',school:{...school,mode:'auto'}})
   assert.ok(dialog.open)
   assert.match(doc.querySelector('#sharing-disclosure').textContent,/個人のChatGPT.*学校のAIに送/)
   assert.match(doc.querySelector('#sharing-label').textContent,/個人のChatGPTで質問したとき/)
-  assert.equal(doc.querySelector('#sharing-web').checked,false)
-  doc.querySelector('#sharing-web').checked = true
+  assert.ok(doc.querySelector('#review-web-row').hidden)
+  assert.match(doc.querySelector('#sharing-save').textContent,/公開に同意/)
   doc.querySelector('#sharing-mode').value = 'review'
+  doc.querySelector('#sharing-mode').dispatchEvent(new window.Event('change'))
+  assert.equal(doc.querySelector('#review-web-row').hidden,false)
+  doc.querySelector('#sharing-web').click()
   doc.querySelector('#sharing-save').click()
   await tick()
   assert.deepEqual(calls.at(-1).args,{source:'personal',mode:'review',webShare:true})

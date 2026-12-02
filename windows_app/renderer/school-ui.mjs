@@ -95,7 +95,7 @@ export function mountSchool(window, invoke, receive) {
     get('sharing-title').textContent = name + 'から「みんなのQ&A」への登録'
     get('sharing-label').textContent = name + 'で質問したときの登録方法'
     get('school-consent-row').hidden = personal
-    get('school-auto-consent').checked = info.schoolAutoConsent === true
+    get('school-auto-consent').checked = info.schoolAutoConsent === true && info.schoolWeb === true
     get('sharing-mode-row').hidden = !personal
     get('sharing-mode-help').hidden = !personal
     get('sharing-disclosure').textContent = !personal
@@ -104,7 +104,7 @@ export function mountSchool(window, invoke, receive) {
       ? '「自動登録」または「その都度ユーザーが承認」を選ぶと、設定後に個人のChatGPTで質問するたび、問題とその1往復の質問・回答を学校のAIに送ってQ&A候補を作ります。'
       : '「自動登録」または「その都度ユーザーが承認」を選ぶと、登録時にChatGPTの本人確認情報をASVに送り、個人のChatGPTプランで作った短い質問と回答をASVに保存します。「その都度ユーザーが承認」では候補を自分で確認してから公開します。'
     get('sharing-mode').value = personal ? info.personalMode || 'auto' : 'auto'
-    get('sharing-web').checked = (personal ? info.personalWeb : info.schoolWeb) === true
+    get('sharing-web').checked = personal && info.personalMode === 'review' && info.personalWeb === true
     updateWebControl()
     get('sharing-status').textContent = ''
     dialog.showModal()
@@ -112,10 +112,13 @@ export function mountSchool(window, invoke, receive) {
   }
   function updateWebControl() {
     const field = get('sharing-web')
-    field.disabled = selectedSource === 'school'
-      ? !info.webSettingsAvailable || !get('school-auto-consent').checked
-      : !info.personalWebAvailable || get('sharing-mode').value === 'off'
-    if (field.disabled) field.checked = false
+    const personal = selectedSource === 'personal'
+    const review = personal && get('sharing-mode').value === 'review'
+    get('review-web-row').hidden = !review
+    get('sharing-web-help').hidden = !review
+    field.disabled = !review || !info.personalWebAvailable
+    const auto = personal ? get('sharing-mode').value === 'auto' : get('school-auto-consent').checked
+    get('sharing-save').textContent = auto ? '公開に同意して自動登録を使う' : '設定を保存'
   }
   get('sharing-mode').addEventListener('change',updateWebControl)
   get('school-auto-consent').addEventListener('change',updateWebControl)
@@ -157,8 +160,8 @@ export function mountSchool(window, invoke, receive) {
     } else if (wasVerified !== info.verified) refreshCommunity()
     const personal = provider === 'personal'
     const needsConsent = personal
-      ? info.personalMode == null || (info.personalWebAvailable && info.personalWeb == null)
-      : !info.schoolAutoConsent || (info.webSettingsAvailable && info.schoolWeb == null)
+      ? info.personalMode == null || (info.personalMode === 'auto' && info.personalWeb !== true) || (info.personalMode === 'review' && info.personalWeb == null)
+      : !info.schoolAutoConsent || info.schoolWeb !== true
     if (needsConsent && !prompted.has(provider) && !state.busy) present(provider)
   }
   function mountCollection(panel) {
@@ -261,7 +264,7 @@ export function mountSchool(window, invoke, receive) {
     const consent = get('school-auto-consent').checked
     const settings = personal ? {source:'personal',mode:get('sharing-mode').value}
       : {source:'school',mode:consent ? 'auto' : 'off',schoolAutoConsent:consent}
-    if (personal ? info.personalWebAvailable : info.webSettingsAvailable) settings.webShare = get('sharing-web').checked
+    settings.webShare = settings.mode === 'auto' || (settings.mode === 'review' && !get('sharing-web').disabled && get('sharing-web').checked)
     try { if (await action('schoolSettings',settings,'sharing-status')) dialog.close() }
     finally { submitted = false; get('sharing-save').disabled = false }
   }

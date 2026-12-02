@@ -146,7 +146,7 @@
         </div>
         <div id="school-connected" hidden>
           <p id="school-identity"></p>
-          <button id="school-sharing-open" type="button">学校のAIの自動登録への同意と掲載先</button>
+          <button id="school-sharing-open" type="button">学校のAIのQ&A自動登録と公開への同意</button>
           <button id="school-verify" type="button">学校アカウントの状態を再確認</button>
           <button id="school-signout" type="button">学校アカウントからログアウト</button>
         </div>
@@ -173,15 +173,15 @@
   <dialog id="sharing-dialog" aria-labelledby="sharing-title" aria-describedby="sharing-explanation">
     <div class="dialog-header"><h2 id="sharing-title">みんなのQ&amp;Aへの登録</h2></div>
     <div class="settings-panels">
-      <p id="sharing-explanation">「みんなのQ&amp;A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版の全利用者が読めます。名前や会話全文は公開しません。</p>
+      <p id="sharing-explanation">自動登録に同意すると、これからの質問から作った短いQ&amp;AをWeb版・Mac版・Windows版の「みんなのQ&amp;A」に公開します。ログインしていない人を含む全利用者が読めます。氏名や会話全文は公開しません。</p>
       <p id="sharing-disclosure"></p>
-      <label class="check-line" id="school-consent-row"><input type="checkbox" id="school-auto-consent">Q&amp;Aの自動登録に同意して学校のAIを使う</label>
+      <label class="check-line" id="school-consent-row"><input type="checkbox" id="school-auto-consent">Q&amp;Aの自動登録とWeb版・Mac版・Windows版への公開に同意して学校のAIを使う</label>
       <label class="setting-line" id="sharing-mode-row"><span id="sharing-label">登録方法</span><select id="sharing-mode" aria-describedby="sharing-disclosure sharing-explanation">
         <option value="auto">自動登録</option><option value="review">その都度ユーザーが承認</option><option value="off">登録しない</option>
       </select></label>
-      <p id="sharing-mode-help">「自動登録」は学習に役立つQ&amp;Aをそのまま公開します。「その都度ユーザーが承認」は候補の全文を確認してから公開します。「登録しない」では候補を作成しません。</p>
-      <label class="setting-line"><input type="checkbox" id="sharing-web" aria-describedby="sharing-web-help">Web版の「みんなのQ&amp;A」にも掲載する</label>
-      <p id="sharing-web-help">オンにした後の新しい質問から、公開されたQ&amp;Aをログインしていない人を含むWeb版・Mac版・Windows版の全利用者が読めます。オフのときはMac版・Windows版だけに掲載します。</p>
+      <p id="sharing-mode-help">「その都度ユーザーが承認」は候補の全文を確認してから公開します。「登録しない」では候補を作成しません。</p>
+      <label class="setting-line" id="review-web-row" hidden><input type="checkbox" id="sharing-web" aria-describedby="sharing-web-help">Web版の「みんなのQ&amp;A」にも掲載する</label>
+      <p id="sharing-web-help" hidden>その都度承認する場合、これからの質問から作ったQ&amp;Aの掲載先を選べます。チェックを外すと、承認したQ&amp;AはMac版・Windows版に掲載します。</p>
       <button type="button" id="sharing-save">この設定で使う</button>
       <button type="button" id="sharing-close">閉じる</button>
       <p id="sharing-status" role="status"></p>
