@@ -36,10 +36,9 @@
         <details class="sc-settings" hidden>
           <summary>Q&amp;Aの自動登録と公開範囲</summary>
           <form class="sc-stack" data-form="settings">
-            <p>学校AIを使うと、やり取りから学習に役立つ短いQ&amp;Aを自動登録します。登録した内容は、ログインしていない人もMac版・Windows版で読めます。公開するのは短い質問と回答です。氏名や会話全文は公開しません。</p>
-            <label class="sc-checkbox"><input type="checkbox" id="sc-consent"><span>自動登録に同意して学校AIを使う</span></label>
-            <label class="sc-checkbox"><input type="checkbox" id="sc-web"><span>Web版の「みんなのQ&amp;A」にも掲載する</span></label>
-            <p class="sc-help">Web掲載を選ぶと、これから質問して登録されるQ&amp;Aを、ログインしていない人もWeb版で読めます。学校AIの設定はデスクトップ版と共通です。</p>
+            <p>これからの質問と回答から、他の人の学習に役立つ内容を短いQ&amp;Aにまとめます。登録したQ&amp;Aは、Web版・Mac版・Windows版の「みんなのQ&amp;A」で、ログインしていない人も読めます。会話の全文や投稿者名は公開しません。</p>
+            <label class="sc-checkbox"><input type="checkbox" id="sc-consent"><span>Q&amp;Aの自動登録とWeb版・Mac版・Windows版での公開に同意して、学校AIを使う</span></label>
+            <p class="sc-help">以前デスクトップ版だけへの公開を選んだ方は、ここで改めて同意してください。過去のQ&amp;Aの掲載先はそのままです。この設定は3つの版で共通です。</p>
             <button type="submit">設定を保存</button>
           </form>
         </details>
@@ -57,7 +56,7 @@
     const find = selector => panel.querySelector(selector);
     const form = name => find('[data-form="' + name + '"]');
     const action = name => find('[data-act="' + name + '"]');
-    const input = find("#sc-input"), consent = find("#sc-consent"), web = find("#sc-web");
+    const input = find("#sc-input"), consent = find("#sc-consent");
     const status = find(".sc-status"), history = find(".sc-history"), settings = find(".sc-settings");
     const mobile = window.matchMedia?.("(max-width: 800px)");
     const threads = new Map();
@@ -67,9 +66,9 @@
     let accountRequest = new AbortController(), current = null, opener = null;
     let otpEmail = "", authBusy = false, authNotice = "", settingsNotice = "";
 
-    const allowed = () => profile?.eligible && profile.school_auto_consent === true && profile.mode === "auto";
-    const unsaved = () => profile?.eligible && (consent.checked !== !!allowed() ||
-      web.checked !== Boolean(allowed() && profile.school_web));
+    const allowed = () => profile?.eligible && profile.mode === "auto" &&
+      profile.school_auto_consent === true && profile.school_web === true && !!profile.school_revision;
+    const unsaved = () => profile?.eligible && consent.checked !== !!allowed();
     function thread() {
       if (!current) return null;
       if (!threads.has(current.serial)) threads.set(current.serial, {draft:"", turns:[], pending:false, notice:""});
@@ -151,8 +150,8 @@
       settings.hidden = !userId || !profile?.eligible;
       form("send").hidden = !allowed();
       if (resetDraft) input.value = t?.draft || "";
-      consent.disabled = saving; web.disabled = saving || !consent.checked;
-      form("settings").querySelector("button").disabled = saving;
+      consent.disabled = saving;
+      form("settings").querySelector("button").disabled = saving || !unsaved();
       action("reload").hidden = !profileError;
       action("read-answer").hidden = !t?.turns.some(turn => turn.answer);
       form("send").querySelector("[type=submit]").disabled = !allowed() || !!t?.pending || loading || saving || unsaved() || !input.value.trim();
@@ -164,7 +163,6 @@
     function setProfile(value, openSettings = false) {
       profile = value;
       consent.checked = !!allowed();
-      web.checked = consent.checked && profile.school_web === true;
       if (openSettings || !consent.checked) settings.open = !!profile?.eligible;
     }
     async function refresh() {
@@ -288,16 +286,15 @@
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); stops[0]?.focus(); }
     });
 
-    consent.addEventListener("change", () => { if (!consent.checked) web.checked = false; renderControls(); });
-    web.addEventListener("change",() => renderControls());
+    consent.addEventListener("change", () => renderControls());
     form("settings").addEventListener("submit",async event => {
       event.preventDefault();
-      if (!userId || !profile?.eligible || saving) return;
+      if (!userId || !profile?.eligible || saving || !unsaved()) return;
       ++profileVersion;
-      const owner = userId, epoch = authVersion, accepted = consent.checked, publishOnWeb = accepted && web.checked;
+      const owner = userId, epoch = authVersion, accepted = consent.checked;
       loading = false; saving = true; settingsNotice = ""; renderControls();
       try {
-        const result = await api.setConsent(owner,accepted,publishOnWeb,accountRequest.signal);
+        const result = await api.setConsent(owner,accepted,accountRequest.signal);
         if (epoch !== authVersion) return;
         setProfile({...profile,...result});
         settingsNotice = accepted ? "自動登録の設定を保存しました。学校AIに質問できます。" : "学校AIの利用を停止しました。";
@@ -363,7 +360,7 @@
         if (previous.answer) messages.push({role:"user",content:previous.prompt},{role:"assistant",content:previous.answer});
       }
       messages.push({role:"user",content:prompt});
-      const turn = {id:crypto.randomUUID(),context,prompt,webRevision:profile.school_web === true ? profile.school_revision : null};
+      const turn = {id:crypto.randomUUID(),context,prompt,webRevision:profile.school_revision};
       t.pending = true; t.turns.push(turn); t.draft = ""; t.notice = ""; settingsNotice = "";
       renderHistory(); renderControls(true);
       history.lastElementChild?.querySelector("h3")?.scrollIntoView?.({block:"nearest"});

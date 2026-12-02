@@ -53,9 +53,9 @@
         }
         return data;
       },
-      setConsent(userId, accepted, webShare, signal) {
+      setConsent(userId, accepted, signal) {
         return request(userId, "settings", {source:"school", mode:accepted ? "auto" : "off",
-          school_auto_consent:accepted === true, web_share:accepted === true && webShare === true}, signal);
+          school_auto_consent:accepted === true, web_share:accepted === true}, signal);
       },
       async send(userId, {serial,context,messages,webRevision,turnId}, signal) {
         const data = await request(userId, "chat", {serial,context,messages,turn_id:turnId,

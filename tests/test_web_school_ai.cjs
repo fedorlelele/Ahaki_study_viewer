@@ -23,19 +23,20 @@ function setup() {
 test('Web school questions use the existing authenticated settings, receipt and visibility contract', async () => {
   const {api,calls} = setup();
   assert.equal((await api.profile('student')).eligible,true);
-  await api.setConsent('student',true,false);
+  await api.setConsent('student',true);
+  assert.deepEqual(calls[1].body,{source:'school',mode:'auto',school_auto_consent:true,web_share:true});
   const messages = [{role:'user',content:'学習上の疑問'}];
-  const turn = {turnId:'turn',context:'症例と選択肢・正答・解説',serial:'A06-048',messages};
+  const turn = {turnId:'turn',context:'症例と選択肢・正答・解説',serial:'A06-048',messages,webRevision:'confirmed'};
   const result = await api.send('student',turn);
   assert.equal(result.candidate.status,'published');
   assert.equal(calls[2].url,origin+'/desktop-ai/chat');
-  assert.deepEqual(calls[2].body,{turn_id:'turn',context:turn.context,serial:turn.serial,messages,school_auto_consent:true,web_share_revision:null});
+  assert.deepEqual(calls[2].body,{turn_id:'turn',context:turn.context,serial:turn.serial,messages,school_auto_consent:true,web_share_revision:'confirmed'});
   await api.retryCandidate('student',{...turn,receipt:result.receipt,prompt:messages[0].content,answer:result.answer,webRevision:'confirmed'});
   assert.equal(calls[3].body.web_share_revision,'confirmed');
   assert.equal(calls[3].body.receipt,'receipt');
   await api.withdraw('student','item');
   assert.deepEqual(calls[4].body,{id:'item',action:'withdraw'});
-  await api.setConsent('student',false,true);
+  await api.setConsent('student',false);
   assert.deepEqual(calls.at(-1).body,{source:'school',mode:'off',school_auto_consent:false,web_share:false});
   for (const {init} of calls) {
     assert.equal(init.headers.Authorization,'Bearer fixture-token');

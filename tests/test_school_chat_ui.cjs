@@ -14,7 +14,7 @@ async function waitForState(predicate, description) {
 const first = {serial:'A06-048', subject:'生理学', context:'問題1の解説'};
 const second = {serial:'A10-002', context:'問題2の解説'};
 
-function setup(t, {user = 'student', agreed = true, mobile = false} = {}) {
+function setup(t, {user = 'student', agreed = true, publicConsent = agreed, mobile = false} = {}) {
   const dom = new JSDOM('<main><button data-school-chat-serial="A06-048">開く</button></main>', {url:'https://asv.invalid/', runScripts:'outside-only'});
   t.after(() => dom.window.close());
   const w = dom.window, d = w.document, launcher = d.querySelector('button');
@@ -28,12 +28,12 @@ function setup(t, {user = 'student', agreed = true, mobile = false} = {}) {
     signInWithOtp:async value => { calls.push(['otp', value]); return {}; },
     verifyOtp:async value => { calls.push(['verify',value]); return {data:{session:session('confirmed')}}; }
   };
-  const profile = {eligible:true,mode:agreed?'auto':'off',school_auto_consent:agreed,school_web:false,school_revision:'r1'};
+  const profile = {eligible:true,mode:agreed?'auto':'off',school_auto_consent:agreed,school_web:publicConsent,school_revision:'r1'};
   const service = {
     profile:async id => { calls.push(['profile',id]); return {...profile}; },
-    setConsent:async (id,accept,web) => {
-      calls.push(['consent',id,accept,web]);
-      Object.assign(profile,{mode:accept?'auto':'off',school_auto_consent:accept,school_web:web,school_revision:'r2'});
+    setConsent:async (id,accept) => {
+      calls.push(['consent',id,accept]);
+      Object.assign(profile,{mode:accept?'auto':'off',school_auto_consent:accept,school_web:accept,school_revision:'r2'});
       return {...profile};
     },
     send: async (id,body) => { calls.push(['send',id,body]); return {answer:'**理由**',receipt:'rec',candidate:{status:'none'}}; },
@@ -74,7 +74,7 @@ test('per-question chat supports Markdown, Japanese input, follow-ups, reopening
   assert.deepEqual(Array.from(ui.calls.filter(c=>c[0]==='send')[1][2].messages,m=>m.content),['最初の質問','**理由**','続きの下書き']);
 });
 
-test('school OTP login and mandatory shared settings precede sending; Web sharing starts unchecked', async t => {
+test('school OTP login and mandatory shared settings precede sending; public auto-registration starts unchecked', async t => {
   const ui=setup(t,{user:null,agreed:false,mobile:true});
   ui.chat.open(first,ui.launcher); await waitForState(() => !ui.$('.sc-auth').hidden, 'email sign-in is ready');
   assert.equal(ui.$('main').inert,true);
@@ -87,13 +87,29 @@ test('school OTP login and mandatory shared settings precede sending; Web sharin
   assert.equal(ui.calls.find(c=>c[0]==='verify')[1].token,'123456');
   assert.ok(ui.$('.sc-settings').open);
   assert.ok(ui.$('[data-form="send"]').hidden);
-  assert.equal(ui.$('#sc-web').checked,false);
-  ui.$('#sc-consent').click(); ui.$('#sc-web').click();
+  assert.equal(ui.$('#sc-consent').checked,false);
+  assert.equal(ui.d.querySelectorAll('.sc-settings input[type=checkbox]').length,1);
+  ui.$('#sc-consent').click();
   ui.submit('settings'); await settle();
-  assert.deepEqual(ui.calls.find(c=>c[0]==='consent'),['consent','confirmed',true,true]);
+  assert.deepEqual(ui.calls.find(c=>c[0]==='consent'),['consent','confirmed',true]);
   ui.type('質問'); ui.enter(); await settle();
   assert.equal(ui.calls.find(c=>c[0]==='send')[2].webRevision,'r2');
   ui.chat.close(); assert.equal(ui.$('main').inert,false);
+});
+
+test('desktop-only legacy consent requires a fresh choice before school questions can be sent', async t => {
+  const ui = setup(t, {agreed:true, publicConsent:false});
+  ui.chat.open(first, ui.launcher);
+  await waitForState(() => ui.$('.sc-settings').open, 'public consent is requested');
+  assert.equal(ui.$('#sc-consent').checked,false);
+  ui.type('再同意の前'); ui.submit('send');
+  assert.ok(!ui.calls.some(call => ['consent','send'].includes(call[0])));
+  ui.$('#sc-consent').click(); ui.submit('settings'); await settle();
+  ui.type('再同意の後'); ui.submit('send'); await settle();
+  assert.equal(ui.calls.find(call => call[0] === 'send')[2].webRevision,'r2');
+  ui.$('#sc-consent').click(); ui.submit('settings'); await settle();
+  assert.ok(ui.$('[data-form=send]').hidden);
+  assert.deepEqual(ui.calls.filter(call => call[0] === 'consent').map(call => call[2]),[true,false]);
 });
 
 test('changing account clears conversations and discards an in-flight answer', async t => {
