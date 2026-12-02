@@ -98,6 +98,7 @@ export async function checkNativeMenu(session, page) {
       $hwnd = [IntPtr][long]$env:ASV_TEST_WINDOW
       switch ($env:ASV_TEST_OPERATION) {
         Inspect  { [NativeMenuProbe]::Inspect($hwnd) }
+        Cancel   { [NativeMenuProbe]::Cancel($hwnd) }
         Navigate { [NativeMenuProbe]::Navigate($hwnd,$env:ASV_TEST_SETTINGS_NAME) }
         Select   { [NativeMenuProbe]::Select($hwnd,$env:ASV_TEST_GROUP,$env:ASV_TEST_ITEM) }
       }`;
@@ -107,8 +108,15 @@ export async function checkNativeMenu(session, page) {
     });
     if (stdout.trim()) console.log(stdout.trim());
   }
-  await probe('Inspect');
-  if (interactive) await probe('Navigate');
+  async function verify() {
+    console.log('Checking placement and contents of the installed Windows menu bar.');
+    await probe('Inspect');
+    if (interactive) {
+      console.log('Checking real Alt, Down, first MSAA focus, and lateral menu navigation.');
+      await probe('Navigate');
+    }
+    await exerciseCommands();
+  }
   async function expectSize(value) {
     await page.waitForFunction(expected => Number(document.getElementById('size').value) === expected, value);
   }
@@ -116,55 +124,73 @@ export async function checkNativeMenu(session, page) {
     if (interactive) return press(...strokes);
     return probe('Select',group,item);
   }
-  const before = await page.evaluate(() => ({
-    size:Number(document.getElementById('size').value), focus:document.activeElement.id,
-    lookupHidden:document.getElementById('lookup').hidden
-  }));
-  const settings = page.locator('#settings');
-  assert.ok(await settings.isHidden() && await page.locator('#feedback').isHidden());
-  await select('F', 'S', 'Alt', 'Down', 'Enter');
-  await settings.waitFor();
-  if (interactive) await press('Escape'); else await page.keyboard.press('Escape');
-  await settings.waitFor({state:'hidden'});
-  // Make a real trip through the update dialog, using a fixture feed and no install.
-  await session.evaluate(({BrowserWindow}) => {
-    const ipc = BrowserWindow.getAllWindows()[0].webContents.ipc;
-    globalThis.menuUpdateChecks = 0;
-    ipc.handle('updates:check', () => {
-      globalThis.menuUpdateChecks++;
-      return {status:'available',message:'テスト用の更新があります。'};
-    });
-  });
-  try {
-    await select('F', 'U', 'Alt+F', 'U');
-    await page.waitForFunction(() => document.activeElement.id === 'update-state' &&
-      document.activeElement.textContent === 'テスト用の更新があります。');
-    assert.ok(await page.locator('#apply-update').isVisible());
-    assert.equal(await session.evaluate(() => globalThis.menuUpdateChecks), 1);
-    await page.keyboard.press('Escape');
+  async function exerciseCommands() {
+    console.log('Checking File/Settings by ' + (interactive ? 'Windows keystrokes.' : 'native Windows command.'));
+    const before = await page.evaluate(() => ({
+      size:Number(document.getElementById('size').value), focus:document.activeElement.id,
+      lookupHidden:document.getElementById('lookup').hidden
+    }));
+    const settings = page.locator('#settings');
+    assert.ok(await settings.isHidden() && await page.locator('#feedback').isHidden());
+    await select('F', 'S', 'Alt', 'Down', 'Enter');
+    await settings.waitFor();
+    if (interactive) await press('Escape'); else await page.keyboard.press('Escape');
     await settings.waitFor({state:'hidden'});
-  } finally {
+    console.log('Checking File/Updates, then the Study and View access keys.');
+    // Make a real trip through the update dialog, using a fixture feed and no install.
     await session.evaluate(({BrowserWindow}) => {
-      BrowserWindow.getAllWindows()[0].webContents.ipc.removeHandler('updates:check');
-      delete globalThis.menuUpdateChecks;
+      const ipc = BrowserWindow.getAllWindows()[0].webContents.ipc;
+      globalThis.menuUpdateChecks = 0;
+      ipc.handle('updates:check', () => {
+        globalThis.menuUpdateChecks++;
+        return {status:'available',message:'テスト用の更新があります。'};
+      });
     });
+    try {
+      await select('F', 'U', 'Alt+F', 'U');
+      await page.waitForFunction(() => document.activeElement.id === 'update-state' &&
+        document.activeElement.textContent === 'テスト用の更新があります。');
+      assert.ok(await page.locator('#apply-update').isVisible());
+      assert.equal(await session.evaluate(() => globalThis.menuUpdateChecks), 1);
+      await page.keyboard.press('Escape');
+      await settings.waitFor({state:'hidden'});
+    } finally {
+      await session.evaluate(({BrowserWindow}) => {
+        BrowserWindow.getAllWindows()[0].webContents.ipc.removeHandler('updates:check');
+        delete globalThis.menuUpdateChecks;
+      });
+    }
+    await select('S', 'F', 'Alt+S', 'F');
+    await page.waitForFunction(() => document.activeElement.id === 'search');
+    assert.equal(await page.locator('#search').inputValue(), '');
+    await select('V', 'I', 'Alt+V', 'I');
+    await expectSize(before.size + 2);
+    await select('V', 'D', 'Alt+V', 'D');
+    await expectSize(before.size);
+    if (interactive) await press('Ctrl+Add'); else await page.keyboard.press('Control+NumpadAdd');
+    assert.equal(Number(await page.locator('#size').inputValue()), before.size + 2, 'a shortcut must apply exactly one size step');
+    await select('V', 'D', 'Alt+V', 'D');
+    await expectSize(before.size);
+    assert.ok(await page.locator('#feedback').isHidden());
+    if (before.lookupHidden) await page.locator('#toggle-results').click();
+    await page.evaluate(id => {
+      if (id) document.getElementById(id).focus(); else document.activeElement.blur();
+    }, before.focus);
+    console.log(interactive ? 'Native Windows Alt menu, access keys and one-step font shortcut passed.' :
+      'Installed Windows menu actions, Escape and one-step font shortcut passed without system-wide input.');
   }
-  await select('S', 'F', 'Alt+S', 'F');
-  await page.waitForFunction(() => document.activeElement.id === 'search');
-  assert.equal(await page.locator('#search').inputValue(), '');
-  await select('V', 'I', 'Alt+V', 'I');
-  await expectSize(before.size + 2);
-  await select('V', 'D', 'Alt+V', 'D');
-  await expectSize(before.size);
-  if (interactive) await press('Ctrl+Add'); else await page.keyboard.press('Control+NumpadAdd');
-  assert.equal(Number(await page.locator('#size').inputValue()), before.size + 2, 'a shortcut must apply exactly one size step');
-  await select('V', 'D', 'Alt+V', 'D');
-  await expectSize(before.size);
-  assert.ok(await page.locator('#feedback').isHidden());
-  if (before.lookupHidden) await page.locator('#toggle-results').click();
-  await page.evaluate(id => {
-    if (id) document.getElementById(id).focus(); else document.activeElement.blur();
-  }, before.focus);
-  console.log(interactive ? 'Native Windows Alt menu, access keys and one-step font shortcut passed.' :
-    'Installed Windows menu actions, Escape and one-step font shortcut passed without system-wide input.');
+  let timeout;
+  try {
+    await Promise.race([verify(), new Promise((_,reject) => {
+      timeout = setTimeout(() => reject(new Error('Windows menu smoke test exceeded 90 seconds.')),90000);
+    })]);
+  } catch (error) {
+    console.error('Windows menu smoke failed:', error);
+    await probe('Cancel').catch(e => console.error(e.message));
+    const child = session.process();
+    if (child.exitCode === null) child.kill();
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }

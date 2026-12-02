@@ -72,6 +72,10 @@ public static class NativeMenuProbe {
             throw new Exception("Cannot invoke installed menu command " + groupKey + "/" + itemKey);
     }
 
+    public static void Cancel(IntPtr hwnd) {
+        PostMessage(hwnd, 0x001F, UIntPtr.Zero, IntPtr.Zero); // WM_CANCELMODE to this test window only.
+    }
+
     static void Await(Func<bool> condition, string description) {
         var elapsed = Stopwatch.StartNew();
         do {
@@ -137,6 +141,7 @@ public static class NativeMenuProbe {
             Thread.Sleep(100);
             Tap(pid, 0x1b);
         } finally {
+            Cancel(hwnd);
             UnhookWinEvent(hook);
             GC.KeepAlive(onFocus);
         }
