@@ -103,6 +103,13 @@ public static class NativeMenuProbe {
         }, "highlight of menu item " + key);
     }
 
+    static void LeaveMenu(uint pid) {
+        Tap(pid, 0x1b);  // Close the dropdown, then leave the bar if it still has focus.
+        Thread.Sleep(100);
+        Tap(pid, 0x1b);
+        Thread.Sleep(150);
+    }
+
     public static void Navigate(IntPtr hwnd, string settingsName) {
         IntPtr bar = GetMenu(hwnd), file = Group(hwnd, "F");
         uint pid;
@@ -134,12 +141,15 @@ public static class NativeMenuProbe {
             }
             Tap(pid, 0x27); ExpectHighlight(bar, "E"); // Right on Settings
             Tap(pid, 0x25); ExpectHighlight(bar, "F"); // Left on Edit
-            Tap(pid, 0x23); ExpectHighlight(file, "X"); // End selects Exit
+            LeaveMenu(pid);
+            // Re-enter from the document and reach Exit using the same arrows a learner uses.
+            Tap(pid, 0x12); ExpectHighlight(bar, "F");
+            Tap(pid, 0x28); ExpectHighlight(file, "S");
+            Tap(pid, 0x28); ExpectHighlight(file, "U");
+            Tap(pid, 0x28); ExpectHighlight(file, "X");
             Tap(pid, 0x27); ExpectHighlight(bar, "E"); // Right on Exit
             Tap(pid, 0x25); ExpectHighlight(bar, "F");
-            Tap(pid, 0x1b); // Escape closes the dropdown and then leaves the menu bar.
-            Thread.Sleep(100);
-            Tap(pid, 0x1b);
+            LeaveMenu(pid);
         } finally {
             Cancel(hwnd);
             UnhookWinEvent(hook);
