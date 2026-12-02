@@ -1,12 +1,12 @@
 # Cloudflare Workers 管理API / Gemini中継
 
-## デスクトップ版の学校AIを有効にする
+## Web・デスクトップ版の学校AIを有効にする
 
 1. Supabase SQL Editorで `workers/sql/desktop_personal_auth.sql`、`workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。生徒の「みんなのQ&A」の候補・承認・取り下げは `desktop_ai_qa` で管理する。事前に用意した「やさしいQ&A」は `question_beginner_qa` から読む。
-2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。両アプリは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
+2. ASV専用のOpenAI APIプロジェクトを作り、このプロジェクトのキーを既存のASV Workerのシークレット `DESKTOP_OPENAI_KEY` に設定する。Web・Mac・Windowsは同じWorkerを参照する。設定するのはWorker側の1か所だけ。授業録音のキーとは分ける。
 3. 学校メールの確認を有効にする。18歳未満の生徒については、利用に際して学校で保護者の同意を確認する。下記のメール配信設定を確認し、利用者が確認コードを学校メールで受け取れるようにする。
 4. 既存のWorkerに `workers/worker.js` をデプロイし、新しいデスクトップ版を起動する。未ログインで「みんなのQ&A」を開き、事前作成分と利用者の質問が同じ一覧で読めることを確認する。テスト用の学校アカウントでは、自動登録への同意前と取り消し後に学校のAIで質問できないことを確認する。
-5. 予算はMac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校アカウントで認証した生徒の学校AI・個人ChatGPTの会話から学校が作るQ&A候補がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
+5. 予算はWeb・Mac・Windows合算でUTCの暦月あたり **60 USD**。学校AIへの質問と、学校アカウントで認証した生徒の学校AI・個人ChatGPTの会話から学校が作るQ&A候補がこの枠を使う。個人ChatGPTでの回答、公開済みQ&Aの閲覧、別プロジェクトの授業録音には影響しない。
 
 ### 学校の利用資格
 
@@ -72,7 +72,8 @@ select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026
 
 ## 役割
 - `/admin/*` : 管理API（権限管理・監査ログ）
-- `/ai/*` : Gemini API中継
+- `/desktop-ai/*` はWeb・Mac・Windows共通の学校AIとQ&A登録API
+- `/ai/*` は教材生成・TTS・公開教材の閲覧API
 - `/analytics/*` : 学習/AI品質分析イベント収集・集計API
 - `/progress/*` : ログインユーザーの学習進捗
 - `/stats/answers` : 公開用の問題別回答統計
@@ -112,7 +113,6 @@ select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026
 - `GET /ai/tag_deep_dive?tag=...`
 - `POST /ai/tag_deep_dive`
 - `GET /ai/tag_qa?tag=...`
-- `POST /ai/tag_qa`
 - `POST /ai/tag_qa/view`
 - `POST /ai/tag_qa/like`
 
@@ -121,7 +121,7 @@ select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026
 - `GET /ai/question_beginner_qa?serial=...`
 - `GET /ai/question_beginner_qa_batch?serials=A01-001,A01-002,...`
 - `GET /ai/question_qa?serial=...`
-- `POST /ai/question_qa`
+- `GET /ai/question_qa_index`（事前生成教材・旧Web投稿・Web掲載同意済みQ&Aを集約）
 - `GET /ai/practice_questions?serial=...`
 - `POST /ai/practice_questions`（1回で5問生成して保存）
   - `question_type`: `mcq` (4択) / `tf` (○×) / `short` (一問一答)。未指定時は `mcq`。
@@ -135,15 +135,16 @@ select jsonb_pretty(public.desktop_ai_usage_report(date '2026-12-01', date '2026
 - `GET /admin/practice_questions?days=30&serial=...`（teacher/admin向け評価一覧）
 - `POST /admin/practice_questions/publish`（teacher/adminが個別/一括で公開・非公開）
 
-### 問題のAI質問のモデル（2026-09-20）
+### Web版の学校AIと「みんなのQ&A」
 
-`POST /ai/question_qa` は、Google の [モデル一覧](https://ai.google.dev/gemini-api/docs/models)と[料金表](https://ai.google.dev/gemini-api/docs/pricing)で標準テキスト生成の無料枠を確認した `gemini-3.8-flash` を優先し、Google API の `429` / `RESOURCE_EXHAUSTED` 時に `gemini-3.7-flash` を1回試します。認証エラー・入力エラー・サーバーエラーは自動再試行しません。各試行の前に既存のサイト利用枠を別の ID で予約し、サイト側の上限や予約障害では即時停止します。
+Webのサイドチャットは、ログイン中のASVのSupabaseアクセストークンをBearerとして送る。学校AIの利用資格、自動登録の同意、任意のWeb掲載の設定、利用量の記録、月60ドルの予算はデスクトップ版と共通。Webで学校AIを使うときも、Web掲載は本人が明示的に選ぶ。
 
-このエンドポイントは管理者を含め `GEMINI_API_KEY_FREE`（未設定時のみ互換用 `GEMINI_API_KEY`）だけを使います。無料プロジェクトのキーを設定してください。有料キー・有料公開設定へは切り替えず、旧クライアントの `body.model` や汎用 `GEMINI_MODEL*` 環境変数にも依存しません。他の AI エンドポイントのモデル設定は従来どおりです。
+- `GET /desktop-ai/session` で学校の利用資格・同意済みの設定を取得する。
+- `POST /desktop-ai/settings` で学校の自動登録への同意とWeb掲載の選択を保存する。
+- `POST /desktop-ai/chat` で問題ID・問題本文・同じ問題のチャット履歴と新しい質問を送る。学習用Q&A候補の作成と登録はWorkerが処理する。
+- Webの問題別Q&Aには、事前生成教材、以前公開したWebの質問・回答、`GET /desktop-ai/qa?collection=web-community&serial=...` が返すWeb掲載同意済みの項目を表示する。旧Web投稿の閲覧・評価に既存のAPIを利用できる。
 
-成功応答は `model`（実使用 ID）、`preferred_model`、`fallback_used`、保存済みの `item` を含みます。履歴の各 `items` にも `model` を返します。`item` は公開履歴と同じ `id, serial, question, answer, model, view_count, like_count, created_at` のみを含み、作成者 ID は公開しません。履歴への保存失敗は成功として返しません。
-
-先に `workers/sql/migration_20260920_question_qa_model.sql` を Supabase に適用し、その後 Worker、Pages の順に更新してください。移行は `question_qa.model` の追加と、サイト管理者が Gemini 3 Flash と確認した既存 Q&A の空モデル欄への `gemini-3-flash-preview` 補完のみを行います。問題の通常解説やそのモデル・AI検証ラベルは変更しません。移行は再実行可能で、記録済みのモデルは保持します。
+旧版の自由質問の送信先 `POST /ai/question_qa` と `POST /ai/tag_qa` は `410 Gone` を返す。従来の履歴はそのまま閲覧できる。この切り替えで追加のデータベース移行は不要。新規環境では上記の学校AIスキーマと、既存の履歴用の `workers/sql/migration_20260920_question_qa_model.sql` を適用する。
 
 ### 深掘り解説のモデル・検証ラベル（2026-09-23）
 

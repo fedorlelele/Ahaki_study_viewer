@@ -1,7 +1,4 @@
 const JSON_HEADERS = { "Content-Type": "application/json; charset=utf-8" };
-// Standard text generation is free for these models (Google pricing, 2026-09-20).
-// Keep this server-side allowlist independent of legacy client/model settings.
-const QUESTION_QA_FREE_MODELS = Object.freeze(["gemini-3.8-flash", "gemini-3.7-flash"]);
 const QUESTION_QA_LEGACY_MODEL = "gemini-3-flash-preview";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -239,17 +236,15 @@ async function handleAi(request, env) {
     }
     return fetchQuestionBeginnerQaBatch(env, serials);
   }
-  if (path === "/ai/question_qa") {
-    if (request.method === "GET") {
-      const serial = (url.searchParams.get("serial") || "").trim();
-      if (!serial) {
-        return jsonResponse({ message: "serial is required" }, 400);
-      }
-      return fetchQuestionQa(env, serial);
+  if (request.method === "POST" && (path === "/ai/question_qa" || path === "/ai/tag_qa")) {
+    return jsonResponse({ message: "質問機能を更新しました。ページを再読み込みし、問題の「学校AIに質問」を開いてください。" }, 410);
+  }
+  if (path === "/ai/question_qa" && request.method === "GET") {
+    const serial = (url.searchParams.get("serial") || "").trim();
+    if (!serial) {
+      return jsonResponse({ message: "serial is required" }, 400);
     }
-    if (request.method === "POST") {
-      return handleQuestionQa(request, env);
-    }
+    return fetchQuestionQa(env, serial);
   }
   if (path === "/ai/question_qa_index" && request.method === "GET") {
     return fetchQuestionQaIndex(env);
@@ -322,17 +317,12 @@ async function handleAi(request, env) {
       return handleTagDeepDive(request, env);
     }
   }
-  if (path === "/ai/tag_qa") {
-    if (request.method === "GET") {
-      const tag = (url.searchParams.get("tag") || "").trim();
-      if (!tag) {
-        return jsonResponse({ message: "tag is required" }, 400);
-      }
-      return fetchTagQa(env, tag);
+  if (path === "/ai/tag_qa" && request.method === "GET") {
+    const tag = (url.searchParams.get("tag") || "").trim();
+    if (!tag) {
+      return jsonResponse({ message: "tag is required" }, 400);
     }
-    if (request.method === "POST") {
-      return handleTagQa(request, env);
-    }
+    return fetchTagQa(env, tag);
   }
   if (path === "/ai/tag_qa/view" && request.method === "POST") {
     const body = await readJson(request);
@@ -364,6 +354,7 @@ async function handleAi(request, env) {
   if (request.method !== "POST") {
     return jsonResponse({ message: "Method not allowed" }, 405);
   }
+  if (path !== "/ai/deep_dive") return jsonResponse({ message: "Not found" }, 404);
   const requestId = createRequestId("deep");
   const startedAt = Date.now();
   const user = await authenticate(request, env);
@@ -2035,178 +2026,6 @@ function createRequestId(prefix = "req") {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
-async function handleQuestionQa(request, env) {
-  const requestId = createRequestId("qqa");
-  const startedAt = Date.now();
-  const user = await authenticate(request, env);
-  const role = user ? getRole(user) : "";
-  const allowPublic = await isAiGenerationPublicEnabled(env);
-  if (!allowPublic && !isRoleAtLeast(role, "admin")) {
-    return jsonResponse({ message: "Forbidden", request_id: requestId }, 403);
-  }
-  const body = await readJson(request);
-  const serial = (body.serial || "").trim();
-  const question = (body.question || "").trim();
-  if (!serial || !question) {
-    return jsonResponse({ message: "serial and question are required", request_id: requestId }, 400);
-  }
-  const prompt = buildQuestionQaPrompt(body);
-  const promptVersion = sanitizeAnalyticsText(body.prompt_version || "v1", 40) || "v1";
-  const inputChars = prompt.length;
-  const gemini = {
-    mode: "free",
-    apiKey: env.GEMINI_API_KEY_FREE || env.GEMINI_API_KEY
-  };
-  if (!gemini.apiKey) {
-    return jsonResponse({ message: "Gemini API key is not configured.", request_id: requestId }, 500);
-  }
-  const requestedModel = QUESTION_QA_FREE_MODELS[0];
-  const payload = {
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: prompt }]
-      }
-    ]
-  };
-  let usedModel = requestedModel;
-  let resp;
-  for (let attempt = 0; attempt < QUESTION_QA_FREE_MODELS.length; attempt += 1) {
-    usedModel = QUESTION_QA_FREE_MODELS[attempt];
-    const limit = await checkRateLimit(
-      env, getRateLimitActor(request, user), gemini,
-      attempt === 0 ? requestId : `${requestId}:fallback:${attempt}`
-    );
-    if (!limit.ok) {
-      await safeLogAiUsage(env, {
-        mode: gemini.mode,
-        endpoint: "question_qa",
-        outcome: "rate_limited",
-        serial,
-        user_id: user && user.id ? user.id : null,
-        model: usedModel,
-        request_id: requestId,
-        latency_ms: Date.now() - startedAt,
-        input_chars: inputChars,
-        output_chars: 0,
-        error_code: "worker_rate_limited",
-        prompt_version: promptVersion
-      });
-      return jsonResponse({ message: limit.message, request_id: requestId }, limit.status || 429);
-    }
-    resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${usedModel}:generateContent?key=${gemini.apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      }
-    );
-    if (resp.ok) break;
-    const error = parseGeminiError(await resp.clone().text());
-    const quotaExhausted = resp.status === 429 || error.status === "RESOURCE_EXHAUSTED";
-    // Only provider quota exhaustion can move to the next free model. Site
-    // budget failures above stop immediately; auth/input/server errors do not retry.
-    if (!quotaExhausted) break;
-  }
-  if (!resp.ok) {
-    const errorText = await resp.text();
-    const parsedError = parseGeminiError(errorText);
-    if (isGeminiRateLimit(resp.status, parsedError)) {
-      await safeLogAiUsage(env, {
-        mode: gemini.mode,
-        endpoint: "question_qa",
-        outcome: "rate_limited",
-        serial,
-        user_id: user && user.id ? user.id : null,
-        model: usedModel,
-        request_id: requestId,
-        latency_ms: Date.now() - startedAt,
-        input_chars: inputChars,
-        output_chars: 0,
-        error_code: "gemini_rate_limited",
-        prompt_version: promptVersion,
-        fallback_model: usedModel !== requestedModel ? usedModel : null
-      });
-      return jsonResponse(
-        {
-          message: "Gemini API rate limit",
-          model: usedModel,
-          mode: gemini.mode,
-          detail: parsedError.detail,
-          request_id: requestId
-        },
-        429
-      );
-    }
-    await safeLogAiUsage(env, {
-      mode: gemini.mode,
-      endpoint: "question_qa",
-      outcome: "error",
-      serial,
-      user_id: user && user.id ? user.id : null,
-      model: usedModel,
-      request_id: requestId,
-      latency_ms: Date.now() - startedAt,
-      input_chars: inputChars,
-      output_chars: 0,
-      error_code: sanitizeAnalyticsText(parsedError.status || "gemini_error", 80),
-      prompt_version: promptVersion,
-      fallback_model: usedModel !== requestedModel ? usedModel : null
-    });
-    return jsonResponse(
-      {
-        message: "Gemini API error",
-        model: usedModel,
-        mode: gemini.mode,
-        detail: parsedError.detail,
-        request_id: requestId
-      },
-      500
-    );
-  }
-  const data = await resp.json();
-  const text =
-    data?.candidates?.[0]?.content?.parts?.map(part => part.text).join("") || "";
-  const outputChars = text.length;
-  const parsed = parseQuestionQa(text);
-  const status = parsed.status || "irrelevant";
-  const item = await saveQuestionQa(env, {
-    serial,
-    status,
-    question: parsed.question || question,
-    answer: parsed.answer || "",
-    created_by: user && user.id ? user.id : null,
-    model: usedModel
-  });
-  await safeLogAiUsage(env, {
-    mode: gemini.mode,
-    endpoint: "question_qa",
-    outcome: status === "ok" ? "success" : "irrelevant",
-    serial,
-    user_id: user && user.id ? user.id : null,
-    model: usedModel,
-    request_id: requestId,
-    latency_ms: Date.now() - startedAt,
-    input_chars: inputChars,
-    output_chars: outputChars,
-    char_count: outputChars,
-    prompt_version: promptVersion,
-    fallback_model: usedModel !== requestedModel ? usedModel : null
-  });
-  return jsonResponse({
-    status,
-    question: parsed.question || question,
-    answer: parsed.answer || "",
-    mode: gemini.mode,
-    model: usedModel,
-    preferred_model: requestedModel,
-    fallback_used: usedModel !== requestedModel,
-    item,
-    request_id: requestId
-  });
-}
-
 async function handleQuestionSenryu(request, env) {
   const requestId = createRequestId("senryu");
   const startedAt = Date.now();
@@ -2857,287 +2676,6 @@ function parseTagDeepDive(text) {
   return { explanation: String(text || "").trim() };
 }
 
-async function handleTagQa(request, env) {
-  const requestId = createRequestId("tagqa");
-  const startedAt = Date.now();
-  const user = await authenticate(request, env);
-  const role = user ? getRole(user) : "";
-  const allowPublic = await isAiGenerationPublicEnabled(env);
-  if (!allowPublic && !isRoleAtLeast(role, "admin")) {
-    return jsonResponse({ message: "Forbidden", request_id: requestId }, 403);
-  }
-  const body = await readJson(request);
-  const tag = String(body.tag || "").trim();
-  const question = String(body.question || "").trim();
-  if (!tag || !question) {
-    return jsonResponse({ message: "tag and question are required", request_id: requestId }, 400);
-  }
-  const prompt = buildTagQaPrompt(body);
-  const promptVersion = sanitizeAnalyticsText(body.prompt_version || "v1", 40) || "v1";
-  const inputChars = prompt.length;
-  const gemini = await resolveGeminiRoute(env, role);
-  if (!gemini.apiKey) {
-    return jsonResponse({ message: "Gemini API key is not configured.", request_id: requestId }, 500);
-  }
-  const requestedModel = body.model || gemini.defaultModel || "gemini-3-flash-preview";
-  const fallbackModel = "gemini-3-flash-preview";
-  const limit = await checkRateLimit(env, getRateLimitActor(request, user), gemini, requestId);
-  if (!limit.ok) {
-    await safeLogAiUsage(env, {
-      mode: gemini.mode,
-      endpoint: "tag_qa",
-      outcome: "rate_limited",
-      serial: `tag:${tag}`,
-      user_id: user && user.id ? user.id : null,
-      model: requestedModel,
-      request_id: requestId,
-      latency_ms: Date.now() - startedAt,
-      input_chars: inputChars,
-      output_chars: 0,
-      error_code: "worker_rate_limited",
-      prompt_version: promptVersion
-    });
-    return jsonResponse({ message: limit.message, request_id: requestId }, limit.status || 429);
-  }
-  const payload = {
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: prompt }]
-      }
-    ]
-  };
-  let geminiCallCount = 0;
-  const callGemini = async (model) => {
-    if (geminiCallCount++ > 0) {
-      const fallbackLimit = await checkRateLimit(env, getRateLimitActor(request, user), gemini, `${requestId}:fallback`);
-      if (!fallbackLimit.ok) {
-        return new Response(JSON.stringify({ error: { message: fallbackLimit.message } }), { status: fallbackLimit.status || 429 });
-      }
-    }
-    return fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${gemini.apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      }
-    );
-  };
-  let usedModel = requestedModel;
-  let resp = await callGemini(usedModel);
-  if (!resp.ok && resp.status === 404 && usedModel !== fallbackModel) {
-    usedModel = fallbackModel;
-    resp = await callGemini(usedModel);
-  }
-  if (!resp.ok) {
-    const errorText = await resp.text();
-    const parsedError = parseGeminiError(errorText);
-    if (isGeminiRateLimit(resp.status, parsedError)) {
-      await safeLogAiUsage(env, {
-        mode: gemini.mode,
-        endpoint: "tag_qa",
-        outcome: "rate_limited",
-        serial: `tag:${tag}`,
-        user_id: user && user.id ? user.id : null,
-        model: usedModel,
-        request_id: requestId,
-        latency_ms: Date.now() - startedAt,
-        input_chars: inputChars,
-        output_chars: 0,
-        error_code: "gemini_rate_limited",
-        prompt_version: promptVersion,
-        fallback_model: usedModel !== requestedModel ? usedModel : null
-      });
-      return jsonResponse(
-        {
-          message: "Gemini API rate limit",
-          model: usedModel,
-          mode: gemini.mode,
-          detail: parsedError.detail,
-          request_id: requestId
-        },
-        429
-      );
-    }
-    await safeLogAiUsage(env, {
-      mode: gemini.mode,
-      endpoint: "tag_qa",
-      outcome: "error",
-      serial: `tag:${tag}`,
-      user_id: user && user.id ? user.id : null,
-      model: usedModel,
-      request_id: requestId,
-      latency_ms: Date.now() - startedAt,
-      input_chars: inputChars,
-      output_chars: 0,
-      error_code: sanitizeAnalyticsText(parsedError.status || "gemini_error", 80),
-      prompt_version: promptVersion,
-      fallback_model: usedModel !== requestedModel ? usedModel : null
-    });
-    return jsonResponse(
-      {
-        message: "Gemini API error",
-        model: usedModel,
-        mode: gemini.mode,
-        detail: parsedError.detail,
-        request_id: requestId
-      },
-      500
-    );
-  }
-  const data = await resp.json();
-  const text =
-    data?.candidates?.[0]?.content?.parts?.map(part => part.text).join("") || "";
-  const outputChars = text.length;
-  const parsed = parseQuestionQa(text);
-  const status = parsed.status || "irrelevant";
-  await saveTagQa(env, {
-    tag,
-    status,
-    question: parsed.question || question,
-    answer: parsed.answer || "",
-    created_by: user && user.id ? user.id : null
-  });
-  await safeLogAiUsage(env, {
-    mode: gemini.mode,
-    endpoint: "tag_qa",
-    outcome: status === "ok" ? "success" : "irrelevant",
-    serial: `tag:${tag}`,
-    user_id: user && user.id ? user.id : null,
-    model: usedModel,
-    request_id: requestId,
-    latency_ms: Date.now() - startedAt,
-    input_chars: inputChars,
-    output_chars: outputChars,
-    char_count: outputChars,
-    prompt_version: promptVersion,
-    fallback_model: usedModel !== requestedModel ? usedModel : null
-  });
-  return jsonResponse({
-    status,
-    question: parsed.question || question,
-    answer: parsed.answer || "",
-    mode: gemini.mode,
-    request_id: requestId
-  });
-}
-
-function buildTagQaPrompt(body) {
-  const tag = String(body.tag || "").trim();
-  const question = String(body.question || "").trim();
-  const description = String(body.description || "").trim();
-  const aliases = Array.isArray(body.aliases)
-    ? body.aliases.map((v) => String(v || "").trim()).filter(Boolean)
-    : [];
-  const relatedTags = Array.isArray(body.related_tags)
-    ? body.related_tags.map((v) => String(v || "").trim()).filter(Boolean)
-    : [];
-  const subjects = Array.isArray(body.subjects)
-    ? body.subjects.map((v) => String(v || "").trim()).filter(Boolean)
-    : [];
-  const subtopics = Array.isArray(body.subtopics)
-    ? body.subtopics.map((v) => String(v || "").trim()).filter(Boolean)
-    : [];
-  const sampleSerials = Array.isArray(body.sample_serials)
-    ? body.sample_serials.map((v) => String(v || "").trim()).filter(Boolean)
-    : [];
-
-  return [
-    "あなたは医療系国家試験のタグ学習Q&A作成AIです。",
-    "質問がタグ学習に関係するか判定し、関係がある場合は学習が深まる回答を作成してください。",
-    "",
-    "【タグ情報】",
-    `タグ: ${tag || "（不明）"}`,
-    `説明: ${description || "（未登録）"}`,
-    `別名: ${aliases.length ? aliases.join(" / ") : "（なし）"}`,
-    `関連タグ: ${relatedTags.length ? relatedTags.join(" / ") : "（なし）"}`,
-    `科目: ${subjects.length ? subjects.join(" / ") : "（なし）"}`,
-    `小項目: ${subtopics.length ? subtopics.join(" / ") : "（なし）"}`,
-    `関連問題シリアル例: ${sampleSerials.length ? sampleSerials.join(", ") : "（なし）"}`,
-    "",
-    "【ユーザーの質問】",
-    question || "（なし）",
-    "",
-    "【出力形式（JSONのみ）】",
-    "{\"status\":\"ok|irrelevant\",\"question\":\"整形した質問\",\"answer\":\"回答\"}",
-    "",
-    "ルール:",
-    "- 無関係なら status=irrelevant, answerは空にする",
-    "- 関係がある場合は status=ok",
-    "- question は自然な日本語へ整形する",
-    "- answer はMarkdownで、結論→理由→覚え方の順で簡潔にまとめる",
-    "- 回答は日本語、目安400〜1000文字"
-  ].join("\n");
-}
-
-function buildQuestionQaPrompt(body) {
-  const caseText = body.case_text || "（なし）";
-  const stem = body.stem || "";
-  const choices = Array.isArray(body.choices) ? body.choices : [];
-  const answer = body.answer || "";
-  const explanation = body.explanation || "";
-  const question = body.question || "";
-  return [
-    "あなたは医療系国家試験問題に対するQ&A作成AIです。",
-    "以下の質問が、この問題に関係するか判定し、関係があれば学習者向けの深掘りQ&Aを作成してください。",
-    "",
-    "【問題】",
-    "症例文:",
-    caseText,
-    "",
-    "問題文:",
-    stem,
-    "",
-    "選択肢:",
-    ...choices.map((c, i) => `${i + 1}. ${c}`),
-    "",
-    "解答:",
-    answer,
-    "",
-    "解説:",
-    explanation,
-    "",
-    "【ユーザーの質問】",
-    question,
-    "",
-    "【出力形式（JSONのみ）】",
-    "{\"status\":\"ok|irrelevant\",\"question\":\"整形した質問\",\"answer\":\"回答\"}",
-    "",
-    "ルール:",
-    "- 無関係なら status=irrelevant とし、answerは空でよい",
-    "- 関係がある場合は status=ok",
-    "- questionは自然な日本語に整形する",
-    "- answerはMarkdownで作成する（見出し・箇条書き・太字を適切に使う）",
-    "- answerは短くしすぎず、学習が深まる説明にする",
-    "- answerは次の流れで書く: 1)結論 2)理由・機序 3)各選択肢の判断ポイント 4)臨床での見方や注意点 5)覚え方や確認問題",
-    "- 見出し例: 「## 結論」「## 理由と機序」「## 選択肢の判断」「## つまずきやすい点」",
-    "- 必要に応じて症例文の情報(年齢・症状・所見)を引用して根拠を示す",
-    "- 回答は日本語で、目安として500〜1200文字程度",
-    "- 冗長な前置きや免責だけの文章は避ける",
-    "- 断定できない内容は推測と明記する"
-  ].join("\n");
-}
-
-function parseQuestionQa(text) {
-  if (!text) return { status: "irrelevant", question: "", answer: "" };
-  try {
-    const jsonStart = text.indexOf("{");
-    const jsonEnd = text.lastIndexOf("}");
-    if (jsonStart >= 0 && jsonEnd > jsonStart) {
-      const json = JSON.parse(text.slice(jsonStart, jsonEnd + 1));
-      return {
-        status: json.status || "irrelevant",
-        question: json.question || "",
-        answer: json.answer || ""
-      };
-    }
-  } catch (_err) {
-    // fall through
-  }
-  return { status: "irrelevant", question: "", answer: "" };
-}
-
 function buildPracticeQuestionsPrompt(body, questionType) {
   const serial = String(body.serial || "").trim();
   const subject = String(body.subject || "").trim();
@@ -3412,35 +2950,6 @@ function getPracticeQuestionTypeLabel(type) {
   return "大問Ⅰ（4択）";
 }
 
-async function saveQuestionQa(env, record) {
-  const payload = {
-    serial: record.serial,
-    status: record.status,
-    question: record.question || "",
-    answer: record.answer || "",
-    model: record.model,
-    created_by: record.created_by || null,
-    view_count: 0,
-    like_count: 0
-  };
-  const resp = await fetch(`${env.SUPABASE_URL}/rest/v1/question_qa`, {
-    method: "POST",
-    headers: {
-      apikey: env.SUPABASE_SERVICE_KEY,
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
-      "Content-Type": "application/json",
-      Prefer: "return=representation"
-    },
-    body: JSON.stringify(payload)
-  });
-  if (!resp.ok) throw workerError(503, "回答を保存できませんでした。時間をおいて再試行してください。");
-  const rows = await resp.json().catch(() => []);
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row || !row.id) throw workerError(503, "回答の保存を確認できませんでした。");
-  // Expose only the same public fields as the history endpoint.
-  return normalizeQuestionQaRow(row);
-}
-
 function normalizeQuestionQaRow(row) {
   return {
     id: row.id,
@@ -3571,31 +3080,36 @@ async function fetchQuestionQa(env, serial) {
   return jsonResponse({ items: (Array.isArray(rows) ? rows : []).map(normalizeQuestionQaRow) });
 }
 
-async function fetchQuestionQaIndex(env) {
-  const resp = await fetch(
-    `${env.SUPABASE_URL}/rest/v1/question_qa?select=serial,created_at&status=eq.ok&order=created_at.desc&limit=10000`,
-    {
-      headers: {
-        apikey: env.SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${env.SUPABASE_ANON_KEY}`,
-        "Content-Type": "application/json"
-      }
-    }
-  );
-  if (!resp.ok) {
-    const detail = await resp.text();
-    return jsonResponse({ message: "Supabase fetch failed", detail }, 500);
+async function readPublicQaIndexRows(env, query) {
+  const pageSize = 500;
+  const rows = [];
+  for (let offset = 0;; offset += pageSize) {
+    const response = await fetch(env.SUPABASE_URL + "/rest/v1/" + query + "&limit=" + pageSize + "&offset=" + offset, {
+      headers: { apikey:env.SUPABASE_ANON_KEY, Authorization:"Bearer " + env.SUPABASE_ANON_KEY }
+    });
+    if (!response.ok) throw workerError(503, "Q&Aのある問題の一覧を取得できません。");
+    const batch = await response.json();
+    if (!Array.isArray(batch)) throw workerError(503, "Q&Aのある問題の一覧を確認できません。");
+    rows.push(...batch);
+    if (batch.length < pageSize) return rows;
   }
-  const web = await resp.json();
-  // Keep the existing Web index usable while the consent migration propagates.
-  const desktop = await callWorkerRpc(env, "desktop_ai_web_qa_index", {}).catch(() => []);
-  const serials = new Set();
+}
+
+async function fetchQuestionQaIndex(env) {
+  const [historical, prepared, shared] = await Promise.all([
+    readPublicQaIndexRows(env, "question_qa?select=serial,created_at&status=eq.ok&order=created_at.desc,id.asc"),
+    readPublicQaIndexRows(env, "question_beginner_qa?select=serial,updated_at&is_active=eq.true&items=neq.%5B%5D&order=serial.asc"),
+    // Keep the public lists usable while the Web-sharing migration propagates.
+    callWorkerRpc(env, "desktop_ai_web_qa_index", {}).catch(() => [])
+  ]);
   const latestBySerial = {};
-  for (const row of [...(Array.isArray(web) ? web : []), ...(Array.isArray(desktop) ? desktop : [])]) {
+  const serials = new Set();
+  for (const row of [...historical, ...prepared, ...(Array.isArray(shared) ? shared : [])]) {
     if (!row?.serial) continue;
     serials.add(row.serial);
-    if (row.created_at && (!latestBySerial[row.serial] || Date.parse(row.created_at) > Date.parse(latestBySerial[row.serial]))) {
-      latestBySerial[row.serial] = row.created_at;
+    const date = row.updated_at || row.created_at;
+    if (date && (!latestBySerial[row.serial] || Date.parse(date) > Date.parse(latestBySerial[row.serial]))) {
+      latestBySerial[row.serial] = date;
     }
   }
   return jsonResponse({ serials: Array.from(serials), latest_by_serial: latestBySerial });
@@ -3910,27 +3424,6 @@ async function incrementPracticeQuestionCounter(env, body, field, user) {
   );
   if (!update.ok) return jsonResponse({ message: "Supabase update failed" }, 500);
   return jsonResponse({ ok: true, [field]: next });
-}
-
-async function saveTagQa(env, record) {
-  const payload = {
-    tag: record.tag,
-    status: record.status,
-    question: record.question || "",
-    answer: record.answer || "",
-    created_by: record.created_by || null,
-    view_count: 0,
-    like_count: 0
-  };
-  await fetch(`${env.SUPABASE_URL}/rest/v1/tag_qa`, {
-    method: "POST",
-    headers: {
-      apikey: env.SUPABASE_SERVICE_KEY,
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_KEY}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload)
-  });
 }
 
 async function fetchTagQa(env, tag) {
