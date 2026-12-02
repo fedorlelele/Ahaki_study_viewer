@@ -208,18 +208,31 @@ struct QAContent: View {
     var collection: StudyQACollection = .community
     @EnvironmentObject private var settings: Preferences
 
+    @Environment(\.displayScale) private var displayScale
+
+    // An inline image stays with the last line of the question and wraps as one unit.
+    private var originBadge: Text {
+        let fontSize = max(10, settings.size * 0.6)
+        let caption = Text(verbatim: collection.badgeTitle).font(settings.family.font(size: fontSize))
+        let badge = caption.foregroundStyle(.black)
+            .padding(.horizontal, fontSize * 0.45).padding(.vertical, 1)
+            .overlay { Capsule().strokeBorder(.black, lineWidth: settings.strongBorders ? 1.6 : 1) }
+        let renderer = ImageRenderer(content: badge)
+        renderer.scale = max(2, displayScale)
+        guard let image = renderer.nsImage else { return caption }
+        return Text(Image(nsImage: image).renderingMode(.template)).baselineOffset(-settings.size * 0.17)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(collection == .beginner ? "事前生成" : "利用者の質問")
-                .font(settings.family.font(size: max(12, settings.size * 0.64)))
-                .foregroundStyle(.secondary)
-                .accessibilityLabel(collection.label)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("質問").font(settings.family.font(size: max(12, settings.size * 0.7), bold: true)).fixedSize()
-                Text(verbatim: item.question).bold().textSelection(.enabled)
+                Text("\(Text(verbatim: item.question).bold()) \(originBadge)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(Text(verbatim: "質問。" + item.question))
+            .accessibilityLabel(Text(verbatim: "質問。" + item.question + "　出典。" + collection.label))
             .accessibilityAddTraits(.isHeader)
             Divider().accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 6) {

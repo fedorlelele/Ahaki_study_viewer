@@ -6,26 +6,31 @@ import XCTest
 @testable import ASVMac
 
 final class DisclosureHitTests: XCTestCase {
-    @MainActor func testQARendersItsOriginThenQuestionThenAnswer() throws {
+    @MainActor func testWrappedQuestionEndsWithAnInlineUserBadgeBeforeTheAnswer() throws {
         _ = NSApplication.shared
-        let item = StudyQA(id: "example", question: "例の設問", answer: "例の解答", source: "shared", mine: nil, can_withdraw: nil)
+        let item = StudyQA(id: "example", question: "長い質問を表示する例の設問です。\n最後の行", answer: "例の解答", source: "shared", mine: nil, can_withdraw: nil)
         let settings = Preferences()
         let view = QAContent(item: item).font(settings.font()).frame(width: 340)
             .environmentObject(settings).environment(\.strongStudyBorders, true)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 240), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let pdf = try XCTUnwrap(PDFDocument(data: host.dataWithPDF(inside: host.bounds)))
-        let announcement = try XCTUnwrap(pdf.string)
-        var remaining = announcement[...]
-        for label in ["利用者の質問", "質問", "例の設問", "回答", "例の解答"] {
-            let range = try XCTUnwrap(remaining.range(of: label), "読み上げ要素: " + announcement)
-            remaining = remaining[range.upperBound...]
-        }
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let firstLine = try XCTUnwrap(pdf.findString("長い質問", withOptions: []).first).bounds(for: page)
+        let lastLine = try XCTUnwrap(pdf.findString("最後の行", withOptions: []).first).bounds(for: page)
+        let answer = try XCTUnwrap(pdf.findString("例の解答", withOptions: []).first).bounds(for: page)
+        let badge = try inlineBadgeInk(on: page, after: lastLine, textSize: settings.size)
+        XCTAssertEqual(StudyQACollection.community.badgeTitle, "ユーザー")
+        XCTAssertGreaterThan(firstLine.midY, lastLine.midY)
+        XCTAssertGreaterThanOrEqual(badge.minX, lastLine.maxX - 1)
+        XCTAssertLessThan(badge.minX - lastLine.maxX, settings.size)
+        XCTAssertGreaterThan(badge.minY, answer.midY)
     }
 
     @MainActor func testQALabelSizeAndAdjacentDeepDiveButtonsAtLargeText() throws {
@@ -46,6 +51,7 @@ final class DisclosureHitTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 430),
                               styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         window.orderBack(nil)
         defer { window.orderOut(nil) }
@@ -63,8 +69,35 @@ final class DisclosureHitTests: XCTestCase {
             let font = try XCTUnwrap(selection.attributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
             return font.pointSize
         }
-        XCTAssertLessThan(try pointSize("事前生成"), try pointSize("設問本文") * 0.8)
+        XCTAssertEqual(StudyQACollection.beginner.badgeTitle, "事前")
+        let question = try rect("設問本文")
+        let badge = try inlineBadgeInk(on: page, after: question, textSize: settings.size)
+        XCTAssertGreaterThanOrEqual(badge.minX, question.maxX - 1)
+        XCTAssertLessThan(badge.minX - question.maxX, settings.size)
+        XCTAssertLessThan(badge.height, try pointSize("設問本文") * 0.85)
         XCTAssertLessThan(try pointSize("回答"), try pointSize("解答本文") * 0.85)
+    }
+
+    // The capsule is a text attachment. Measure the ink beside the last word in the rendered PDF.
+    private func inlineBadgeInk(on page: PDFPage, after text: CGRect, textSize: CGFloat) throws -> CGRect {
+        let bounds = page.bounds(for: .mediaBox)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width),
+            pixelsHigh: Int(bounds.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.setFillColor(NSColor.white.cgColor)
+        context.fill(bounds)
+        context.drawPDFPage(try XCTUnwrap(page.pageRef))
+        var ink = CGRect.null
+        for y in Int(text.minY)..<Int(text.maxY) {
+            for x in Int(ceil(text.maxX))..<min(Int(bounds.maxX), Int(text.maxX + 5 * textSize)) {
+                if let color = bitmap.colorAt(x: x, y: Int(bounds.height) - 1 - y), color.redComponent < 0.9 {
+                    ink = ink.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+        XCTAssertFalse(ink.isNull, "質問文の右に丸枠の出典が表示されます")
+        return ink
     }
 
     @MainActor func testClickingTheDisclosureIndicatorLabelAndTrailingSpace() throws {

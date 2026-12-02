@@ -91,6 +91,7 @@ struct SchoolProfile: Decodable {
 enum StudyQACollection: String, CaseIterable {
     case beginner, community
 
+    var badgeTitle: String { self == .beginner ? "事前" : "ユーザー" }
     var label: String { self == .beginner ? "事前に自動生成" : "利用者の質問から生成" }
 
     // Older Workers return both collections even when the client asks for only one.
