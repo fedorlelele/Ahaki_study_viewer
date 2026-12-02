@@ -15,11 +15,9 @@ private actor SchoolWorkerFixture {
     var schoolRevision: UUID?
     var schoolWeb: Bool?
     var personalWeb: Bool?
-    var supportsWeb = false
     var chatWeb: [String?] = []
     var candidateWeb: [String?] = []
     var decisionWeb: [String?] = []
-    func enableWeb() { supportsWeb = true }
     var legacy = false
     func useLegacyWorker() { legacy = true }
     var provider = "school"
@@ -38,7 +36,13 @@ private actor SchoolWorkerFixture {
          "user": ["id": "student", "email": "student@st.spec.ed.jp"]]
     }
 
-    func legacySchoolMode(_ choice: String) { mode = choice; schoolConsent = false }
+    func previousSchoolAuto(web: Bool?) {
+        mode = "auto"; schoolConsent = true; schoolWeb = web; schoolRevision = UUID()
+    }
+
+    func previousPersonalAuto(web: Bool?) {
+        setPersonalMode("auto"); personalWeb = web
+    }
 
     func setPersonalMode(_ mode: String) {
         if personalMode != mode { personalRevision = UUID() }
@@ -47,14 +51,9 @@ private actor SchoolWorkerFixture {
 
     var settings: [String: Any] {
         if legacy { return ["mode": mode as Any] }
-        var fields: [String: Any] = ["school_auto_consent": schoolConsent, "mode": mode as Any, "personal_mode": personalMode as Any,
-                                     "personal_revision": personalRevision?.uuidString.lowercased() as Any]
-        if supportsWeb {
-            fields["school_web"] = schoolWeb as Any
-            fields["personal_web"] = personalWeb as Any
-            fields["school_revision"] = schoolRevision?.uuidString.lowercased() as Any
-        }
-        return fields
+        return ["school_auto_consent": schoolConsent, "mode": mode as Any, "personal_mode": personalMode as Any,
+                "personal_revision": personalRevision?.uuidString.lowercased() as Any, "school_web": schoolWeb as Any,
+                "personal_web": personalWeb as Any, "school_revision": schoolRevision?.uuidString.lowercased() as Any]
     }
     var approvalCount = 0
     var decisionStatus = "published"
@@ -149,13 +148,14 @@ private actor SchoolWorkerFixture {
             XCTAssertNil(body?["model"])
             XCTAssertNil(body?["effort"])
             XCTAssertTrue(schoolConsent)
+            XCTAssertEqual(schoolWeb, true)
+            XCTAssertEqual(body?["web_share_revision"] as? String, schoolRevision?.uuidString.lowercased())
             XCTAssertEqual(body?["school_auto_consent"] as? Bool, true)
             candidates.append("school")
             var published = item
             published["web_share_revision"] = body?["web_share_revision"] as? String
             payload = ["answer": "学校の回答", "receipt": "receipt", "candidate": ["status": "published", "item": published]]
         case "/desktop-ai/settings":
-            if !supportsWeb { XCTAssertNil(body?["web_share"]) }
             let webShare = body?["web_share"] as? Bool
             if body?["source"] as? String == "personal" {
                 XCTAssertFalse(legacy)
@@ -224,8 +224,7 @@ private actor SchoolWorkerFixture {
     }
 
     func testSharingSetupRendersAfterFirstSchoolLoginWithoutAnEnvironmentObject() async throws {
-        let (school, worker) = setup()
-        await worker.enableWeb()
+        let (school, _) = setup()
         await school.requestCode(to: "student@st.spec.ed.jp")
         await school.verifyCode("012345", remember: false)
         let firstSource = try XCTUnwrap(school.setupSource)
@@ -344,44 +343,62 @@ private actor SchoolWorkerFixture {
         return turn
     }
 
-    func testSchoolConsentIsRenewedForLegacyAutoAndWebOptInAppliesToSubsequentQuestionsOnly() async throws {
-        let (school, worker) = setup()
-        await worker.enableWeb()
-        await worker.legacySchoolMode("auto")
-        await school.signIn(email: "student@st.spec.ed.jp", password: "example")
-        XCTAssertFalse(school.schoolReady)
-        XCTAssertEqual(school.setupSource, .school)
-        school.setDraft("問題について", "A01-001")
-        school.send("A01-001", context: "本文")
-        XCTAssertTrue(school.turns("A01-001").isEmpty)
-        let rejected = await school.saveMode(.review, for: .school)
-        XCTAssertFalse(rejected)
-        for web in [false, true] {
-            let saved = await school.saveMode(.auto, for: .school, webShare: web)
-            XCTAssertTrue(saved)
-            school.setDraft("問題について", "A01-001")
-            school.send("A01-001", context: "本文")
+    func testOldSchoolAutoRequiresWebAgreementAndNewQuestionsCarryItsRevision() async throws {
+        for legacyWeb: Bool? in [nil, false, true] {
+            let (school, worker) = setup()
+            await worker.previousSchoolAuto(web: legacyWeb)
+            await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+            XCTAssertEqual(school.schoolReady, legacyWeb == true)
+            let serial = "A01-001"
+            school.setDraft("問題について", serial)
+            if legacyWeb != true {
+                XCTAssertEqual(school.setupSource, .school)
+                school.send(serial, context: "本文")
+                XCTAssertTrue(school.turns(serial).isEmpty)
+                let rejected = await school.saveMode(.review, for: .school)
+                XCTAssertFalse(rejected)
+                let saved = await school.saveMode(.auto, for: .school)
+                XCTAssertTrue(saved)
+            }
+            school.send(serial, context: "本文")
             for _ in 0..<300 where school.answeringProblem != nil { try await Task.sleep(for: .milliseconds(5)) }
-            let id = try XCTUnwrap(school.turns("A01-001").last?.id)
+            let id = try XCTUnwrap(school.turns(serial).last?.id)
             guard case .published(let item) = school.sharing[id] else { return XCTFail("回答と一緒に登録結果を表示") }
-            XCTAssertEqual(item.web_share_revision != nil, web)
+            let revision = try XCTUnwrap(school.profile?.settings.webRevision(.school))
+            XCTAssertEqual(item.web_share_revision, revision)
+            let chats = await worker.chatWeb, candidates = await worker.candidateWeb
+            XCTAssertEqual(chats, [revision.uuidString.lowercased()])
+            XCTAssertTrue(candidates.isEmpty, "回答後の候補生成が二重にならない")
+            let stopped = await school.saveMode(.off, for: .school)
+            XCTAssertTrue(stopped)
+            XCTAssertFalse(school.schoolReady)
         }
-        let chats = await worker.chatWeb, candidates = await worker.candidateWeb
-        XCTAssertEqual(chats, [nil, school.profile?.settings.webRevision(.school)?.uuidString.lowercased()])
-        XCTAssertTrue(candidates.isEmpty, "回答後の候補生成が二重にならない")
-        let stopped = await school.saveMode(.off, for: .school, webShare: false)
-        XCTAssertTrue(stopped)
-        XCTAssertFalse(school.schoolReady)
+    }
+
+    func testPersonalAutoDoesNotShareUntilWebConsentIsConfirmed() async throws {
+        for legacyWeb: Bool? in [nil, false, true] {
+            let (school, worker) = setup()
+            await worker.configureAccount("personal")
+            await worker.previousPersonalAuto(web: legacyWeb)
+            await school.signIn(email: "student@st.spec.ed.jp", password: "example")
+            XCTAssertEqual(school.canShare(.personal), legacyWeb == true)
+            if legacyWeb != true {
+                XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+                XCTAssertEqual(school.setupSource, .personal)
+                let saved = await school.saveMode(.auto, for: .personal)
+                XCTAssertTrue(saved)
+            }
+            XCTAssertNotNil(school.profile?.settings.webRevision(.personal))
+        }
     }
 
     func testPersonalWebConsentIsCapturedAtSendAndIsIndependentOfSchool() async throws {
         let (school, worker) = setup()
-        await worker.enableWeb()
         await school.signIn(email: "student@st.spec.ed.jp", password: "example")
-        await school.saveMode(.auto, for: .school, webShare: false)
-        await school.saveMode(.review, for: .personal, webShare: false)
+        await school.saveMode(.auto, for: .school)
+        await school.saveMode(.review, for: .personal, reviewOnWeb: false)
         let earlier = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
-        await school.saveMode(.review, for: .personal, webShare: true)
+        await school.saveMode(.review, for: .personal, reviewOnWeb: true)
         earlier(completedTurn())
 
         let completion = try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "本文"))
@@ -394,9 +411,9 @@ private actor SchoolWorkerFixture {
         let revision = try XCTUnwrap(school.profile?.settings.webRevision(.personal))
         let published = await worker.candidateWeb
         XCTAssertEqual(published, [revision.uuidString.lowercased()])
-        XCTAssertEqual(school.profile?.settings.webShare(.school), false)
-        XCTAssertNil(school.profile?.settings.webRevision(.school))
-        await school.saveMode(.review, for: .personal, webShare: false)
+        XCTAssertEqual(school.profile?.settings.webShare(.school), true)
+        XCTAssertNotNil(school.profile?.settings.webRevision(.school))
+        await school.saveMode(.review, for: .personal, reviewOnWeb: false)
         XCTAssertNil(school.profile?.settings.webRevision(.personal))
     }
 
@@ -539,12 +556,12 @@ private actor SchoolWorkerFixture {
         }
         XCTAssertTrue(scope.chat.canAsk)
         XCTAssertNil(school.currentAccount)
-        let off = await school.saveMode(.off, for: .personal, webShare: false)
+        let off = await school.saveMode(.off, for: .personal, reviewOnWeb: false)
         XCTAssertTrue(off)
         XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "問題"))
         let beforeSharing = await worker.externalActivations
         XCTAssertEqual(beforeSharing, 0)
-        let reviewing = await school.saveMode(.review, for: .personal, webShare: true)
+        let reviewing = await school.saveMode(.review, for: .personal, reviewOnWeb: true)
         XCTAssertTrue(reviewing, school.status)
         let turn = completedTurn()
         try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "問題"))(turn)
@@ -558,7 +575,11 @@ private actor SchoolWorkerFixture {
         XCTAssertEqual(published, .published)
         let withdrawn = try await school.decide(item, action: "withdraw", turn: turn.id)
         XCTAssertEqual(withdrawn, .none)
-        let automatic = await school.saveMode(.auto, for: .personal, webShare: false)
+        await worker.previousPersonalAuto(web: false)
+        await school.refreshPersonalSharing()
+        XCTAssertEqual(school.setupSource, .personal)
+        XCTAssertNil(school.personalCompletion(serial: "A01-001", context: "本文"))
+        let automatic = await school.saveMode(.auto, for: .personal)
         XCTAssertTrue(automatic)
         let next = completedTurn()
         try XCTUnwrap(school.personalCompletion(serial: "A01-001", context: "問題"))(next)
@@ -567,7 +588,7 @@ private actor SchoolWorkerFixture {
             try await Task.sleep(for: .milliseconds(5))
         }
         guard case .published(let newItem) = school.sharing[next.id] else { return XCTFail("候補を自動公開") }
-        XCTAssertNil(newItem.web_share_revision)
+        XCTAssertNotNil(newItem.web_share_revision)
         let uploads = await worker.externalUploads, activations = await worker.externalActivations
         XCTAssertEqual(uploads, 2)
         XCTAssertEqual(activations, 1)

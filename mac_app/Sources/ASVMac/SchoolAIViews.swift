@@ -1,8 +1,7 @@
 import ASVChat
 import SwiftUI
 
-private let audience = "「みんなのQ&A」に登録した内容は、ログインしていない人を含め、Mac版・Windows版を使うすべての人が読めます。共有するのは短い質問と回答だけです。氏名や元の会話は掲載されません。"
-private let webAudience = "Web掲載を選ぶと、これから質問して新しく登録するQ&Aは、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者が読めます。過去のQ&Aの掲載先は変わりません。"
+private let publicAudience = "自動登録に同意すると、これからの質問から作った短いQ&Aを、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者が読めます。氏名や元の会話は掲載しません。"
 
 struct SchoolAccountControls: View {
     @EnvironmentObject private var school: SchoolAI
@@ -50,16 +49,16 @@ struct SharingSetup: View {
     @ObservedObject var settings: Preferences
     @Environment(\.dismiss) private var dismiss
     @State private var choice = SharingMode.auto
-    @State private var webShare = false
+    @State private var reviewOnWeb = false
     @State private var acceptsSchool = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text(source.title + "で質問したときの登録方法").font(settings.font(2, bold: true)).accessibilityAddTraits(.isHeader)
-                Text(audience)
+                Text(publicAudience)
                 if source == .school {
                     Text("学校のAIで質問すると、学習に役立つ疑問と回答を短くまとめ、「みんなのQ&A」に自動登録します。学校のAIを使うには、この自動登録への同意が必要です。")
-                    Toggle("Q&Aの自動登録に同意して学校のAIを使う", isOn: $acceptsSchool)
+                    Toggle("Web版を含む「みんなのQ&A」への自動登録に同意して学校のAIを使う", isOn: $acceptsSchool)
                 } else {
                     if school.usesExternalSharing {
                         Text("「自動登録」または「その都度ユーザーが承認」を選ぶと、個人のChatGPTプランで短いQ&A候補を作り、候補をASVに送ります。初回は共有用の接続を確認するため、必要に応じてChatGPTで再ログインし、本人確認情報をASVに送ります。")
@@ -71,20 +70,18 @@ struct SharingSetup: View {
                     }.pickerStyle(.radioGroup)
                     Text("「自動登録」では候補をそのまま公開します。「その都度ユーザーが承認」では掲載文を確認し、承認した候補だけを公開します。「登録しない」を選ぶと候補を作らずに質問できます。")
                 }
-                if school.usesExternalSharing && source == .personal || school.settings(for: source)?.supportsWeb == true {
-                    Toggle("Web版の「みんなのQ&A」にも掲載する", isOn: $webShare)
+                if source == .personal, choice == .review {
+                    Toggle("その都度承認したQ&AをWeb版にも掲載する", isOn: $reviewOnWeb)
                         .toggleStyle(.checkbox)
-                        .disabled(source == .school ? !acceptsSchool : choice == .off)
-                    Text(webAudience)
-                    Text("チェックを外すと、今後登録するQ&Aの掲載先はMac版とWindows版だけになります。")
+                    Text(reviewOnWeb ? "承認したQ&AはWeb版・Mac版・Windows版のすべての利用者が読めます。" : "承認したQ&AはMac版・Windows版のすべての利用者が読めます。")
                 }
                 if !school.status.isEmpty { Text(school.status) }
                 HStack {
                     Button("あとで") { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(source == .school && !acceptsSchool ? "学校のAIを使用しない" : "この設定で使う") {
+                    Button(saveLabel) {
                         Task {
                             let mode: SharingMode = source == .school ? (acceptsSchool ? .auto : .off) : choice
-                            if await school.saveMode(mode, for: source, webShare: mode != .off && webShare) { dismiss() }
+                            if await school.saveMode(mode, for: source, reviewOnWeb: reviewOnWeb) { dismiss() }
                         }
                     }.keyboardShortcut(.defaultAction)
                 }.disabled(school.savingMode)
@@ -94,10 +91,13 @@ struct SharingSetup: View {
         .onAppear {
             choice = school.mode(for: source) ?? .auto
             acceptsSchool = source == .school && school.schoolReady
-            webShare = (source == .personal || acceptsSchool) && school.settings(for: source)?.webShare(source) == true
+            reviewOnWeb = source == .personal && choice == .review && school.settings(for: .personal)?.webShare(.personal) == true
         }
-        .onChange(of: acceptsSchool) { _, next in if !next { webShare = false } }
-        .onChange(of: choice) { _, next in if next == .off { webShare = false } }
+    }
+
+    private var saveLabel: String {
+        if source == .school { return acceptsSchool ? "同意して学校のAIを使う" : "学校のAIを使用しない" }
+        return choice == .auto ? "Web版を含む自動登録に同意する" : "この設定で使う"
     }
 }
 
@@ -161,7 +161,7 @@ struct TurnSharingView: View {
                 if item.web_share_revision != nil {
                     Text("承認すると、ログインしていない人を含め、Web版・Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
                 } else {
-                    Text(audience)
+                    Text("承認すると、ログインしていない人を含め、Mac版・Windows版のすべての利用者がこのQ&Aを読めます。")
                 }
                 QAContent(item: item)
                 HStack {

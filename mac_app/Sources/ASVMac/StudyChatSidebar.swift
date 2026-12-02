@@ -147,7 +147,7 @@ struct StudyChatSidebar: View {
                         if !canSend {
                             if school.useSchool {
                                 if school.eligible {
-                                    Button("学校のAIの自動登録の利用条件を確認") { school.setupSource = .school }
+                                    Button("学校のAIの自動登録とWeb掲載の条件を確認") { school.setupSource = .school }
                                 } else { SchoolAccountControls() }
                             } else {
                                 if school.currentAccount == nil {
@@ -291,7 +291,7 @@ struct StudyChatSidebar: View {
         guard !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if school.useSchool, school.eligible, !school.schoolReady {
             school.setupSource = .school
-            announce("学校のAIを使うには、Q&Aの自動登録への同意が必要です。")
+            announce("学校のAIを使うには、Web版を含む「みんなのQ&A」への自動登録に同意してください。")
             return
         }
         if !canSend { announce("選んだAIにログインしてから送信してください。"); return }
