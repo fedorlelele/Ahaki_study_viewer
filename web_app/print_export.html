@@ -15,6 +15,7 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.106.2/dist/umd/supabase.js" integrity="sha256-6MVI+htiTxo+/n5J4b2QjlkOKQoQWjglES7N1nZf0Xw=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
+    <script src="./shared/feedback.js?v=1"></script>
     <script src="./shared/study-tools.js"></script>
     <style>
       :root {
@@ -112,6 +113,7 @@
         .choice-grid { gap: 6px; }
       }
     </style>
+    <link rel="stylesheet" href="./shared/feedback.css?v=1">
   </head>
   <body>
     <a href="#main" class="skip-link">本文へスキップ</a>
@@ -119,6 +121,7 @@
     <header class="topbar">
       <h1>Ahaki プリント作成</h1>
       <nav class="top-links" aria-label="ページ移動">
+        <button type="button" data-feedback="general" aria-haspopup="dialog" class="btn-secondary">フィードバック</button>
         <a href="./index.html">高機能ビュー</a>
         <a href="./simple.html">かんたんビュー</a>
       </nav>
@@ -219,6 +222,7 @@
             <summary>先頭1問の仕上がり</summary>
             <p id="textPreviewStatus" class="inline-note"></p>
             <pre id="textPreviewContent" aria-label="先頭1問の出力テキスト"></pre>
+            <button id="previewFeedback" type="button" data-feedback="question" aria-haspopup="dialog" hidden>この問題のフィードバック</button>
           </details>
 
           <details class="optional">
@@ -260,6 +264,8 @@
         window.supabase && SUPABASE_URL && SUPABASE_KEY
           ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
           : null;
+      window.AsvFeedback?.mountWeb({source:"print", client:supabaseClient,
+        exists:serial => !state.ready || state.questions.some(q => q.serial === serial)});
       const collator = new Intl.Collator("ja");
       const encoder = new TextEncoder();
       const CRC32_TABLE = (() => {
@@ -308,6 +314,7 @@
         textPreviewDetails: document.getElementById("textPreviewDetails"),
         textPreviewStatus: document.getElementById("textPreviewStatus"),
         textPreviewContent: document.getElementById("textPreviewContent"),
+        previewFeedback: document.getElementById("previewFeedback"),
       };
 
       function announce(message) {
@@ -1002,6 +1009,8 @@
 
       function updateTextPreview() {
         els.textPreviewContent.textContent = "";
+        els.previewFeedback.hidden = true;
+        delete els.previewFeedback.dataset.serial;
         if (!els.textPreviewDetails.open) {
           els.textPreviewStatus.textContent = "";
           return;
@@ -1026,6 +1035,8 @@
         }
         els.textPreviewStatus.textContent = notes.join("\n");
         els.textPreviewContent.textContent = buildQuestionBlock(question, 0, mode);
+        els.previewFeedback.dataset.serial = question.serial;
+        els.previewFeedback.hidden = false;
       }
 
       function syncActionButtons() {

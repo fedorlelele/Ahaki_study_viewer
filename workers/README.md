@@ -1,5 +1,9 @@
 # Cloudflare Workers 管理API / Gemini中継
 
+## フィードバック受信箱
+
+Web・Mac・Windows共通の投稿、旧提案の取り込み、管理者の受信箱、Dots向け件数APIの設定は[導入と運用](FEEDBACK.md)を参照してください。公開前に専用のCloudflare D1で [feedback_d1.sql](sql/feedback_d1.sql) を実行し、Workerに `ASV_FEEDBACK` として接続します。
+
 ## Web・デスクトップ版の学校AIを有効にする
 
 1. Supabase SQL Editorで `workers/sql/desktop_personal_auth.sql`、`workers/sql/desktop_ai.sql`、`workers/sql/desktop_ai_usage_report.sql`、`workers/sql/desktop_ai_budget.sql` の順に適用する。既存の初学者向け5件を表示するには従来の `workers/sql/question_beginner_qa_tables.sql` も必要。生徒の「みんなのQ&A」の候補・承認・取り下げは `desktop_ai_qa` で管理する。事前に用意した「やさしいQ&A」は `question_beginner_qa` から読む。

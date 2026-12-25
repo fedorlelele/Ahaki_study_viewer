@@ -19,7 +19,7 @@ function source(name) {
 }
 function functions(ctx, names) { names.forEach(name => vm.runInContext(source(name), ctx)); }
 function element() {
-  return { value: '', checked: false, hidden: false, textContent: '', open: false, attrs: {},
+  return { value: '', checked: false, hidden: false, textContent: '', open: false, attrs: {}, dataset: {},
     focus() { this.focused = true; },
     setAttribute(name, value) { this.attrs[name] = value; } };
 }
@@ -29,7 +29,7 @@ function context(bundle = { status: 'none' }) {
     'serialFrom', 'serialTo', 'sortSelect', 'numberingSelect', 'numberingStart', 'numberingStartField',
     'appendExplanationSerial', 'contentQuestions', 'contentAnswers',
     'contentExplanations', 'filterDetails', 'handoffNotice', 'handoffMessage', 'handoffSortOption', 'textPreviewDetails',
-    'textPreviewStatus', 'textPreviewContent',
+    'textPreviewStatus', 'textPreviewContent', 'previewFeedback',
   ].map(name => [name, element()]));
   els.sortSelect.value = 'serial_asc';
   els.numberingSelect.value = 'serial';
@@ -177,6 +177,8 @@ test('three content choices give the same complete question blocks in preview, T
     assert.equal(mode.includeExplanation, explanations, content);
     const block = ctx.buildQuestionBlock(q, 0, mode);
     assert.equal(ctx.els.textPreviewContent.textContent, block);
+    assert.equal(ctx.els.previewFeedback.dataset.serial, q.serial);
+    assert.equal(ctx.els.previewFeedback.hidden, false);
     assert.match(block, /症例の全文\nA01-001　問題文1\n１．選択肢甲\n２．選択肢乙/);
     assert.equal(block.includes('解答　２'), answers, content);
     assert.equal(block.includes('解説\n通常解説の全文'), explanations, content);
@@ -353,6 +355,8 @@ test('preview clears old question text when closed, loading, empty, or blocked b
   ctx.els.textPreviewDetails.open = false;
   ctx.updateTextPreview();
   assert.equal(ctx.els.textPreviewContent.textContent, '');
+  assert.equal(ctx.els.previewFeedback.hidden, true);
+  assert.equal(ctx.els.previewFeedback.dataset.serial, undefined);
   ctx.els.textPreviewDetails.open = true;
   for (const [ready, filtered, handoff, message] of [
     [false, [row(1)], { status: 'none' }, /読み込み中/],
@@ -363,6 +367,8 @@ test('preview clears old question text when closed, loading, empty, or blocked b
     ctx.els.textPreviewContent.textContent = '前回の古い出力';
     ctx.updateTextPreview();
     assert.equal(ctx.els.textPreviewContent.textContent, '');
+    assert.equal(ctx.els.previewFeedback.hidden, true);
+    assert.equal(ctx.els.previewFeedback.dataset.serial, undefined);
     assert.match(ctx.els.textPreviewStatus.textContent, message);
   }
 });

@@ -79,6 +79,7 @@
       #desktopUsagePanel caption { text-align: left; margin: 8px 0; }
       #usageTableWrap { overflow-x: auto; }
     </style>
+    <link rel="stylesheet" href="./shared/feedback-inbox.css?v=1">
   </head>
   <body>
     <header>
@@ -99,6 +100,23 @@
         </div>
         <div id="authMessage" class="note"></div>
       </div>
+
+      <section class="card" id="feedbackInbox" aria-labelledby="feedbackHeading" hidden>
+        <div class="feedback-heading">
+          <h2 id="feedbackHeading" tabindex="-1">フィードバック受信箱</h2>
+          <strong id="feedbackCounts" role="status"></strong>
+        </div>
+        <form id="feedbackFilters">
+          <label>対応状況<select name="status"><option value="active">未完了</option><option value="">すべて</option></select></label>
+          <label>カテゴリー<select name="category"><option value="">すべて</option></select></label>
+          <label>投稿元<select name="source"><option value="">すべて</option></select></label>
+          <label>問題番号<input name="serial" type="text" size="10" maxlength="12" placeholder="A01-001" /></label>
+          <button type="submit">一覧を更新</button>
+        </form>
+        <p id="feedbackStatus" role="status"></p>
+        <div id="feedbackList"></div>
+        <button type="button" id="feedbackMore" hidden>さらに表示</button>
+      </section>
 
       <section class="card" id="desktopUsagePanel" aria-labelledby="desktopUsageHeading" hidden>
         <h2 id="desktopUsageHeading">学校AIの利用状況</h2>
@@ -141,6 +159,8 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="./config.js"></script>
+    <script src="./shared/feedback.js?v=1"></script>
+    <script src="./shared/feedback-inbox.js?v=1"></script>
     <script>
       const SUPABASE_URL = window.SUPABASE_URL || "";
       const SUPABASE_KEY = window.SUPABASE_KEY || "";
@@ -153,6 +173,7 @@
         localStorage.getItem("adminApiBase") ||
         (location.port === "8001" ? "" : "http://127.0.0.1:8001");
 
+      const feedbackInbox = window.AsvFeedbackInbox?.({base:window.ADMIN_API_BASE || window.AI_API_BASE || ""});
       const state = {
         session: null,
         role: "guest",
@@ -181,6 +202,7 @@
       }
 
       function updateAuthUI(session) {
+        feedbackInbox?.setSession(session);
         setUsageViewer(session?.user);
         const status = document.getElementById("authStatus");
         const form = document.getElementById("authForm");

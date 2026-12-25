@@ -27,6 +27,12 @@ export default {
       if (request.method === "OPTIONS") {
         return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
+      if (path === "/feedback" && request.method === "POST") {
+        return await submitFeedback(request, env);
+      }
+      if (path === "/feedback/summary" && request.method === "GET") {
+        return await feedbackDigest(request, env, url);
+      }
       if (path.startsWith("/desktop-ai/")) {
         const operation = handleDesktopAI(request, env, url);
         // Keep processing an accepted question if the app closes before candidate creation finishes.
@@ -64,6 +70,253 @@ export default {
   }
 };
 
+// Free-text feedback has no connection to AI ratings or question overrides.
+const FEEDBACK_CATEGORIES = ["request","bug","question","answer","explanation","deep_dive","tag","subtopic","materials","other"];
+const FEEDBACK_SOURCES = ["web","simple","tag_lab","print","mac","windows"];
+const FEEDBACK_STATES = ["new","reviewing","resolved","closed"];
+
+function feedbackCheck(valid, message = "入力内容を確認してください。") {
+  if (!valid) throw workerError(400, message);
+}
+
+function feedbackResponse(data) {
+  const response = jsonResponse(data);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
+async function feedbackBody(request) {
+  if (!/^application\/json(?:;|$)/i.test(request.headers.get("Content-Type") || "")) {
+    throw workerError(415, "JSON で送信してください。");
+  }
+  const reader = request.body?.getReader();
+  feedbackCheck(reader);
+  const chunks = [];
+  let length = 0;
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > 24576) {
+      await reader.cancel();
+      throw workerError(413, "送信内容が長すぎます。");
+    }
+    chunks.push(value);
+  }
+  const body = await new Response(new Blob(chunks)).json().catch(() => null);
+  feedbackCheck(body && typeof body === "object" && !Array.isArray(body));
+  return body;
+}
+
+function feedbackSerial(value) {
+  if (value == null || value === "") return null;
+  feedbackCheck(typeof value === "string" && /^[AB]\d{2}-\d{3}$/.test(value), "問題番号を A01-001 の形式で入力してください。");
+  return value;
+}
+
+function feedbackCursor(value) {
+  if (value == null) return null;
+  feedbackCheck(/^\d+$/.test(value) && Number.isSafeInteger(Number(value)));
+  return Number(value);
+}
+
+async function submitFeedback(request, env) {
+  const body = await feedbackBody(request);
+  const {source, category} = body;
+  const serial = feedbackSerial(body.serial);
+  const requestId = desktopUUID(body.request_id);
+  feedbackCheck(FEEDBACK_SOURCES.includes(source) && FEEDBACK_CATEGORIES.includes(category));
+  feedbackCheck(typeof body.message === "string" && body.message.trim() && body.message.length <= 2000 &&
+    !body.message.includes("\0"), "内容を1〜2,000文字で入力してください。");
+  feedbackCheck(body.tag == null || (typeof body.tag === "string" && body.tag.length <= 100 && !body.tag.includes("\0")));
+  const tag = body.tag?.trim() || null;
+  if (["question","answer","explanation","deep_dive","subtopic"].includes(category))
+    feedbackCheck(serial, "対象の問題番号を入力してください。");
+  if (category === "tag") feedbackCheck(serial || tag, "対象の問題番号かタグ名を入力してください。");
+
+  const user = await authenticate(request, env);
+  if (request.headers.has("Authorization") && !user) throw workerError(401, "ログイン情報を確認してください。");
+  const role = user ? getRole(user) || "unapproved" : "guest";
+  const actor = user ? "account:" + user.id : "guest:" + (request.headers.get("CF-Connecting-IP") || "local");
+  return insertFeedback(env, {requestId,source,category,role,serial,tag,message:body.message.trim()}, actor);
+}
+
+function feedbackDatabase(env) {
+  if (!env.ASV_FEEDBACK) throw workerError(503,"フィードバックの受付を準備中です。");
+  return env.ASV_FEEDBACK;
+}
+
+async function feedbackHash(text) {
+  const hash = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), n=>n.toString(16).padStart(2,"0")).join("");
+}
+
+async function feedbackDigest(request, env, url) {
+  const auth = request.headers.get("Authorization") || "";
+  if (!/^Bearer [A-Za-z0-9_-]{32,128}$/.test(auth)) throw workerError(401,"Unauthorized");
+  const db = feedbackDatabase(env);
+  const verifier = await feedbackHash(auth.slice(7));
+  if (!await db.prepare("SELECT 1 FROM inbox_settings WHERE id=1 AND digest_sha256=?").bind(verifier).first())
+    throw workerError(401,"Unauthorized");
+  const after = feedbackCursor(url.searchParams.get("after")) ?? 0;
+  // The legacy service may be down. New D1 submissions are still available
+  // and any late imports receive a new, higher ID on the next successful read.
+  try { await syncPreviousFeedback(env); } catch { /* The admin inbox shows a warning. */ }
+  return feedbackResponse(await feedbackCounts(db,after));
+}
+
+async function insertFeedback(env, ticket, actor) {
+  const db = feedbackDatabase(env);
+  const config = await db.prepare("SELECT salt FROM inbox_settings WHERE id=1").first();
+  if (!config?.salt) throw workerError(503,"フィードバックの受付を準備中です。");
+  const now = new Date();
+  const minute = Math.floor(now.getTime()/60000);
+  const stamp = now.toISOString();
+  const key = await feedbackHash([config.salt, stamp.slice(0,10), actor].join("\n"));
+  const nonce = crypto.randomUUID();
+  const {requestId,role,source,category,serial,tag,message} = ticket;
+  // D1 executes this batch in one transaction. Only a fresh, accepted submission
+  // consumes a slot. The random one-time nonce is not stored with the ticket.
+  const batch = await db.batch([
+    db.prepare("DELETE FROM submissions WHERE minute < ?").bind(minute-1440),
+    db.prepare(`INSERT INTO submissions(nonce,actor,minute)
+      SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM tickets WHERE request_id=?)
+      AND (SELECT count(*) FROM submissions WHERE actor=? AND minute=?) < 5
+      AND (SELECT count(*) FROM submissions WHERE actor=?) < 50`)
+      .bind(nonce,key,minute,requestId,key,minute,key),
+    db.prepare(`INSERT INTO tickets(request_id,reporter_role,source,category,serial,tag,message,created_at,updated_at)
+      SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM submissions WHERE nonce=?)`)
+      .bind(requestId,role,source,category,serial,tag,message,stamp,stamp,nonce),
+    db.prepare("SELECT id,source,category,serial,tag,message FROM tickets WHERE request_id=?").bind(requestId)
+  ]);
+  const row = batch[3].results[0];
+  if (!row) throw workerError(429,"送信回数の上限です。時間をおいて再試行してください。");
+  if (row.source !== source || row.category !== category || row.serial !== serial || row.tag !== tag || row.message !== message)
+    throw workerError(409,"同じ操作IDに異なる内容が指定されています。");
+  return feedbackResponse({ok:true,id:row.id});
+}
+
+async function feedbackCounts(db, after = 0) {
+  const {results} = await db.prepare(`SELECT category, max(id) AS latest_id,
+    count(*) FILTER (WHERE status='new') AS new_count,
+    count(*) FILTER (WHERE status IN ('new','reviewing')) AS active_count,
+    count(*) FILTER (WHERE status='new' AND id>?) AS arrivals FROM tickets GROUP BY category`).bind(after).all();
+  const counts = {latest_id:0,new_count:0,active_count:0,arrivals:0,by_category:{}};
+  for (const row of results) {
+    counts.latest_id = Math.max(counts.latest_id,row.latest_id);
+    counts.new_count += row.new_count;
+    counts.active_count += row.active_count;
+    counts.arrivals += row.arrivals;
+    if (row.arrivals && FEEDBACK_CATEGORIES.includes(row.category)) counts.by_category[row.category] = row.arrivals;
+  }
+  return counts;
+}
+
+// The previous two Supabase tables stay intact for the teacher apply/reject
+// workflow. Never request account columns and never copy arbitrary JSON.
+function previousFeedback(origin, row) {
+  const text = value => (Array.isArray(value) ? value : [value])
+    .filter(v=>typeof v === "string" || typeof v === "number").map(v=>String(v).trim()).filter(Boolean).join(" ／ ");
+  const {kind,payload={}} = row;
+  const fields = {stem:"問題文",case_text:"症例文",choices:"選択肢"};
+  const part = Object.hasOwn(fields,kind) ? fields[kind] : "";
+  const category = part ? "question" : FEEDBACK_CATEGORIES.includes(kind) ? kind : "other";
+  const status = row.status === "applied" ? "resolved" :
+    ["dismissed","rejected","closed"].includes(row.status) ? "closed" : "new";
+  const pieces = [text(row.note) || text(row.comment)];
+  if (origin === "edit_requests" && payload) {
+    let suggestion = "";
+    if (part) suggestion = text(payload[kind]);
+    if (kind === "explanation") suggestion = text(payload.explanation) || text(payload.body);
+    if (kind === "answer") suggestion = payload.answer_none === true ? "正答なし" :
+      text(payload.answer_indices) || text(payload.answer_index);
+    if (kind === "tag" || kind === "subtopic") {
+      const add = text(payload.add), remove = text(payload.remove);
+      suggestion = [add && "追加　" + add, remove && "削除　" + remove].filter(Boolean).join("\n");
+    }
+    if (suggestion) pieces.push("旧修正案　" + suggestion);
+  }
+  let message = (part ? "【" + part + "】" : "") + (pieces.filter(Boolean).join("\n") || "旧フォームからの報告（コメントなし）");
+  const suffix = "\n（以下省略。全文は旧フォームで確認できます）";
+  if (message.length > 2000) message = message.slice(0,2000-suffix.length).replace(/[\uD800-\uDBFF]$/,"") + suffix;
+  const serial = String(row.serial || "").toUpperCase();
+  return {key:origin + ":" + row.id,category,serial:/^[AB]\d{2}-\d{3}$/.test(serial) ? serial : null,
+    message,status,created:row.created_at || new Date().toISOString()};
+}
+
+async function syncPreviousFeedback(env) {
+  const db = feedbackDatabase(env);
+  // This archive is small. Compare IDs and decisions on an authorized read
+  // only. A failed, malformed or truncated response must never close reports.
+  async function read(origin, fields) {
+    const url = env.SUPABASE_URL + "/rest/v1/" + origin + "?select=id,serial,kind,note,created_at," + fields + "&order=id.asc&limit=500";
+    const response = await fetch(url,{headers:getSupabaseServiceHeaders(env,{Prefer:"count=exact"})});
+    if (!response.ok) throw new Error("Legacy feedback unavailable");
+    const rows = await response.json();
+    const total = response.headers.get("Content-Range")?.split("/")[1];
+    if (!Array.isArray(rows) || !/^\d+$/.test(total) || rows.length !== Number(total) ||
+        !rows.every(row=>Number.isSafeInteger(row.id))) throw new Error("Incomplete archive");
+    return rows.map(row=>previousFeedback(origin,row));
+  }
+  // Take this snapshot first so an overlapping import cannot be mistaken for a deletion.
+  const known = await db.prepare("SELECT legacy_key,legacy_status FROM tickets WHERE source='legacy'").all();
+  const records = (await Promise.all([read("feedback","comment"),read("edit_requests","status,payload")]))
+    .flat().sort((a,b)=>a.created.localeCompare(b.created));
+  const existing = new Map(known.results.map(r=>[r.legacy_key,r.legacy_status]));
+  const updates = [];
+  const now = new Date().toISOString();
+  for (const record of records) {
+    const {key,status,serial,category,message,created} = record;
+    if (!existing.has(key)) {
+      updates.push(db.prepare(`INSERT INTO tickets(legacy_key,legacy_status,category,serial,message,source,reporter_role,status,created_at,updated_at)
+        VALUES(?,?,?,?,?,'legacy','unknown',?,?,?) ON CONFLICT(legacy_key) DO NOTHING`)
+        .bind(key,status,category,serial,message,status,created,now));
+    } else if (status !== "new" && existing.get(key) === "new") {
+      updates.push(db.prepare(`UPDATE tickets SET legacy_status=?, status=CASE WHEN status IN ('new','reviewing') THEN ? ELSE status END,
+        revision=revision+1, updated_at=? WHERE legacy_key=? AND legacy_status='new'`).bind(status,status,now,key));
+    }
+    existing.delete(key);
+  }
+  for (const [key,previous] of existing) {
+    if (previous === "new") updates.push(db.prepare(`UPDATE tickets SET legacy_status='resolved',
+      status=CASE WHEN status IN ('new','reviewing') THEN 'resolved' ELSE status END,
+      revision=revision+1,updated_at=? WHERE legacy_key=? AND legacy_status='new'`).bind(now,key));
+  }
+  for (let i=0;i<updates.length;i+=40) await db.batch(updates.slice(i,i+40));
+}
+
+async function manageFeedback(request, env, url) {
+  const db = feedbackDatabase(env);
+  if (request.method === "GET") {
+    const params = url.searchParams;
+    const clauses = [], args = [];
+    for (const [key,allowed] of [["status",[...FEEDBACK_STATES,"active"]],["category",FEEDBACK_CATEGORIES],
+                               ["source",[...FEEDBACK_SOURCES,"legacy"]]]) {
+      const value = params.get(key);
+      if (!value) continue;
+      feedbackCheck(allowed.includes(value));
+      if (value === "active") clauses.push("status IN ('new','reviewing')");
+      else { clauses.push(key + "=?"); args.push(value); }
+    }
+    const serial = feedbackSerial(params.get("serial")), before = feedbackCursor(params.get("before"));
+    if (serial) { clauses.push("serial=?"); args.push(serial); }
+    if (before !== null) { clauses.push("id<?"); args.push(before); }
+    let archiveWarning = false;
+    try { await syncPreviousFeedback(env); } catch { archiveWarning = true; }
+    const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+    const {results} = await db.prepare(`SELECT id,category,serial,tag,message,source,reporter_role,
+      status,revision,created_at,updated_at FROM tickets` + where + " ORDER BY id DESC LIMIT 26").bind(...args).all();
+    return feedbackResponse({items:results.slice(0,25),has_more:results.length>25,summary:await feedbackCounts(db),archiveWarning});
+  }
+  if (request.method !== "POST") throw workerError(405,"Method not allowed");
+  const {id,revision,status} = await feedbackBody(request);
+  feedbackCheck(Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(revision) && revision > 0 && FEEDBACK_STATES.includes(status));
+  const result = await db.prepare("UPDATE tickets SET status=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?")
+    .bind(status,new Date().toISOString(),id,revision).run();
+  if (result.meta.changes !== 1) throw workerError(409,"別の操作で更新されました。一覧を再取得してください。");
+  return feedbackResponse({ok:true,summary:await feedbackCounts(db)});
+}
+
 async function handleAdmin(request, env) {
   const user = await authenticate(request, env);
   if (!user) return jsonResponse({ message: "Unauthorized" }, 401);
@@ -71,6 +324,11 @@ async function handleAdmin(request, env) {
 
   const url = new URL(request.url);
   const path = url.pathname;
+
+  if (path === "/admin/feedback") {
+    if (role !== "admin") return jsonResponse({message:"Forbidden"}, 403);
+    return manageFeedback(request, env, url);
+  }
 
   if (path === "/admin/deep_dive_review") {
     if (!isRoleAtLeast(role, "teacher")) return jsonResponse({ message: "Forbidden" }, 403);

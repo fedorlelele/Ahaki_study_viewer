@@ -463,6 +463,7 @@
         }
       }
     </style>
+    <link rel="stylesheet" href="./shared/feedback.css?v=1">
   </head>
   <body>
     <a href="#main" class="skip-link">本文へスキップ</a>
@@ -478,6 +479,7 @@
         </div>
         <div id="topPanels" class="top-panels" hidden>
 	          <nav class="top-links" aria-label="ページ移動">
+	            <button type="button" data-feedback="general" aria-haspopup="dialog" class="btn-secondary">フィードバック</button>
 	            <a href="./index.html">高機能ビューへ</a>
 	            <a href="./simple.html">かんたんビューへ</a>
 	            <a id="analyticsMenuLink" href="./analytics.html" hidden>データ分析へ</a>
@@ -546,13 +548,18 @@
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.11/dist/purify.min.js" integrity="sha256-26u1sgWjM+xJyMCef8ow72bfBSO7i8D6nqhDhB8RHb0=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
-    <script src="./shared/desktop-downloads.js?v=15"></script>
+    <script src="./shared/feedback.js?v=1"></script>
+    <script src="./shared/desktop-downloads.js?v=16"></script>
     <script>
       window.mountDesktopDownloads();
       const supabaseClient =
         window.supabase && window.SUPABASE_URL && window.SUPABASE_KEY
           ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY)
           : null;
+      window.AsvFeedback?.mountWeb({source:"tag_lab", client:supabaseClient,
+        exists:serial => !Object.keys(state.indexBySubject).length ||
+          Object.values(state.indexBySubject).some(ids => ids.includes(serial)),
+        context:button => button.dataset.feedback === "tag" ? {tag:state.selectedTag} : {}});
 
       const state = {
         tagCatalog: [],
@@ -1665,6 +1672,7 @@
         const equivalents = getEquivalentTagsForTerm(tag).filter((v) => v !== tag);
         detailBody.innerHTML = `
           <h3 class='tag-title'>${escapeHtmlForMarkdown(tag)}</h3>
+          <button type="button" data-feedback="tag" aria-haspopup="dialog">このタグのフィードバック</button>
           <div class='tag-meta'>関連問題 ${Number(item.related_count || 0)}件 / 閲覧 ${Number(item.view_count || 0)}</div>
 
           <section class='section'>

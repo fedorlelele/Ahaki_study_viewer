@@ -8,9 +8,9 @@ const web = path.join(__dirname, '../web_app');
 const script = fs.readFileSync(path.join(web, 'shared/desktop-downloads.js'), 'utf8');
 const releases = 'https://github.com/fedorlelele/Ahaki_study_viewer/releases/download/';
 const assets = [
-  'mac-v0.7.8/ASV-0.7.8.zip',
-  'windows-v0.5.9/ASV-Windows-0.5.9-x64-Setup.exe',
-  'windows-v0.5.9/ASV-Windows-0.5.9-arm64-Setup.exe'
+  'mac-v0.7.9/ASV-0.7.9.zip',
+  'windows-v0.5.10/ASV-Windows-0.5.10-x64-Setup.exe',
+  'windows-v0.5.10/ASV-Windows-0.5.10-arm64-Setup.exe'
 ];
 
 for (const page of ['index','simple','tag_study']) {
@@ -20,7 +20,7 @@ for (const page of ['index','simple','tag_study']) {
     t.after(() => dom.window.close());
     const w = dom.window;
     const d = w.document;
-    const shared = d.querySelector('script[src="./shared/desktop-downloads.js?v=15"]');
+    const shared = d.querySelector('script[src="./shared/desktop-downloads.js?v=16"]');
     assert.ok(shared);
     const startup = [...d.scripts].find(el => el.textContent.includes('window.mountDesktopDownloads('));
     assert.ok(startup);

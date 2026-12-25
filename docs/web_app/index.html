@@ -186,39 +186,17 @@
       .site-title-short {
         display: none;
       }
-      @media (max-width: 520px) {
-        body {
-          padding-top: 0;
-        }
-        .top-nav {
-          height: 0;
-          border-bottom: none;
-          padding: 0;
-        }
-        .site-title {
-          display: none;
-        }
-        .top-nav-actions {
-          position: fixed;
-          top: 8px;
-          right: 8px;
-          z-index: 1001;
-          background: transparent;
-        }
-        .top-panels {
-          top: 0;
-          max-height: 100vh;
-        }
-        .top-panels:not([hidden]) {
-          top: 0;
-        }
-        .site-title-full {
-          display: none;
-        }
-        .site-title-short {
-          display: inline;
-        }
+      @media (max-width: 600px) {
+        .top-nav { padding-inline: 8px; }
+        .site-title-full { display: none; }
+        .site-title-short { display: inline; }
+        .top-nav-actions > button.btn-secondary { padding-inline: 8px; }
       }
+      @media (max-width: 375px) {
+        .site-title { position: absolute; clip-path: inset(50%); }
+        .top-nav { justify-content: flex-end; }
+      }
+      .meta button[data-feedback] { font-size: max(14px, 1em); min-height: 36px; padding: 4px 10px; }
       .top-nav-actions {
         display: flex;
         align-items: center;
@@ -301,6 +279,7 @@
       .admin-menu {
         display: inline-block;
       }
+      #feedbackInboxLink[hidden],
       .admin-menu[hidden] {
         display: none;
       }
@@ -876,11 +855,6 @@
         display: flex;
         flex-wrap: wrap;
         gap: var(--space-2);
-      }
-      .report-btn.reported {
-        background: var(--ng-bg);
-        border-color: var(--ng-border);
-        color: var(--ng-ink);
       }
       .proposal-list {
         margin-top: var(--space-2);
@@ -1590,9 +1564,6 @@
         border-top: none;
         padding-top: 0;
       }
-      body:not(.report-mode) .guest-report {
-        display: none;
-      }
       .is-hidden {
         display: none;
       }
@@ -1718,41 +1689,6 @@
         font-size: 14px;
         min-height: 44px;
       }
-      .request-btn {
-        padding: 10px 14px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--accent);
-        background: var(--surface);
-        color: var(--accent);
-        cursor: pointer;
-        font-size: 14px;
-        min-height: 44px;
-      }
-      .request-btn.reported {
-        background: var(--ng-bg);
-        border-color: var(--ng-border);
-        color: var(--ng-ink);
-      }
-      .request-panel {
-        margin-top: var(--space-2);
-        padding: var(--space-2) 10px;
-        border: 1px solid var(--border-subtle);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        font-size: 12px;
-        flex-basis: 100%;
-        width: 100%;
-      }
-      .request-panel textarea,
-      .request-panel button {
-        margin-top: var(--space-2);
-        font-size: 12px;
-      }
-      .request-panel textarea {
-        width: 100%;
-        min-height: 96px;
-        resize: vertical;
-      }
       button.btn-primary,
       a.btn-primary,
       summary.btn-primary {
@@ -1864,6 +1800,7 @@
       .saved-search-controls input, .saved-search-controls select { min-width: 0; max-width: 100%; flex: 1 1 200px; min-height: 44px; font: inherit; padding: 8px 10px; border: 1px solid var(--border-control); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface); }
       #savedSearchStatus:empty, #searchToolsStatus:empty { display: none; }
     </style>
+    <link rel="stylesheet" href="./shared/feedback.css?v=1">
   </head>
   <body>
     <a href="#main" class="skip-link">本文へスキップ</a>
@@ -1875,6 +1812,7 @@
           <span class="site-title-short">ASV</span>
         </h1>
         <div class="top-nav-actions">
+          <button type="button" data-feedback="general" aria-haspopup="dialog" class="btn-secondary">フィードバック</button>
           <button id="menuToggleBtn" class="auth-toggle btn-secondary" aria-expanded="false" aria-controls="topPanels"><span aria-hidden="true">☰</span> メニュー</button>
         </div>
       </div>
@@ -1907,7 +1845,8 @@
               <div class="admin-menu-items" aria-label="管理メニュー項目">
                 <button type="button" class="btn-secondary" data-menu-target="answerTrendPanel">回答数の推移</button>
                 <button type="button" class="btn-secondary" data-menu-target="historyPanel">編集履歴</button>
-                <button type="button" class="btn-secondary" data-menu-target="proposalPanel">修正提案一覧</button>
+                <a id="feedbackInboxLink" class="btn-secondary" href="./admin.html#feedbackInbox" hidden>フィードバック受信箱</a>
+                <button type="button" class="btn-secondary" data-menu-target="proposalPanel">旧修正提案の確認・反映</button>
                 <button type="button" class="btn-secondary" data-menu-target="tagDisablePanel">タグ無効化</button>
                 <button type="button" class="btn-secondary" data-menu-target="aiGenerationPanel">AI機能公開</button>
                 <button type="button" class="btn-secondary" data-menu-target="aiUsagePanel">API使用状況</button>
@@ -1965,7 +1904,6 @@
           <label><input type="checkbox" id="toggleExplanation" aria-label="正答と解説を表示" /> 正答・解説を表示</label>
           <label><input type="checkbox" id="showTagsToggle" /> タグを表示</label>
           <label><input type="checkbox" id="showSubtopicsToggle" /> 小項目を表示</label>
-          <label id="reportModeWrap" hidden><input type="checkbox" id="reportModeToggle" /> 修正要望モード</label>
           <label id="editModeWrap" hidden><input type="checkbox" id="editModeToggle" /> 編集モード</label>
           <button type="button" class="top-panel-close btn-tertiary" data-close-target="settingsPanel">閉じる</button>
         </div>
@@ -2041,7 +1979,7 @@
         </div>
         </details>
         <details class="inline" id="proposalPanel" hidden>
-        <summary>修正提案一覧</summary>
+        <summary>旧修正提案の確認・反映</summary>
         <div class="proposal-panel">
           <div class="proposal-controls">
             <label for="proposalSerial" class="sr-only">修正提案のシリアル</label>
@@ -2303,7 +2241,8 @@
     <script src="https://cdn.jsdelivr.net/npm/katex@0.18.7/dist/katex.min.js" integrity="sha256-EKkbR5zZJ0Rs62BAn7DXK10NBer0RsnlL6/WQFjIRUA=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
-    <script src="./shared/desktop-downloads.js?v=15"></script>
+    <script src="./shared/feedback.js?v=1"></script>
+    <script src="./shared/desktop-downloads.js?v=16"></script>
     <script src="./shared/study-tools.js?v=2"></script>
     <script src="./shared/markdown.js"></script>
     <script src="./shared/school-ai.js?v=2"></script>
@@ -2317,6 +2256,8 @@
         window.supabase && SUPABASE_URL && SUPABASE_KEY
           ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
           : null;
+      window.AsvFeedback?.mountWeb({source:"web", client:supabaseClient,
+        exists:serial => !state.dataReady || !!state.questionBySerial[serial]});
       let schoolChat = null;
       let linkedSchoolSerial = "";
       const state = {
@@ -2347,7 +2288,6 @@
         answerTimeline: null,
         answerTrendExpandHourly: false,
         answerTrendExpandDaily: false,
-        reportMode: false,
         showTags: false,
         showSubtopics: false,
         disabledTags: new Set(),
@@ -6990,6 +6930,15 @@
 	            metaLeft.appendChild(answered);
 	          }
           meta.appendChild(metaLeft);
+          const report = document.createElement("button");
+          report.type = "button";
+          report.className = "btn-secondary";
+          report.dataset.feedback = "question";
+          report.dataset.serial = q.serial;
+          report.setAttribute("aria-haspopup","dialog");
+          report.textContent = "この問題のフィードバック";
+          report.setAttribute("aria-label", report.textContent + " " + q.serial);
+          meta.appendChild(report);
 	          card.appendChild(meta);
           const ttsPanelMount = document.createElement("div");
           ttsPanelMount.className = "tts-panel-anchor";
@@ -7035,39 +6984,6 @@
             caseText.textContent = q.case_text;
             card.appendChild(caseText);
           }
-          if (!isTeacher) {
-            const caseDetails = document.createElement("details");
-            caseDetails.className = "inline inline-details";
-            caseDetails.classList.add("guest-report");
-            const caseSummary = document.createElement("summary");
-            caseSummary.className = "inline-summary";
-            caseSummary.textContent = "症例文の誤りを報告";
-            caseDetails.appendChild(caseSummary);
-            const casePanel = document.createElement("div");
-            casePanel.className = "edit-panel";
-            const caseArea = document.createElement("textarea");
-            caseArea.rows = 3;
-            caseArea.value = q.case_text || "";
-            caseArea.placeholder = "症例文の修正案";
-            casePanel.appendChild(caseArea);
-            const caseNote = document.createElement("input");
-            caseNote.type = "text";
-            caseNote.placeholder = "コメント（必須）";
-            casePanel.appendChild(caseNote);
-            const caseSubmit = document.createElement("button");
-            caseSubmit.textContent = "提案を送信";
-            caseSubmit.addEventListener("click", () => {
-              submitGuestEditRequest(
-                q.serial,
-                "case_text",
-                { case_text: caseArea.value },
-                caseNote.value
-              );
-            });
-            casePanel.appendChild(caseSubmit);
-            caseDetails.appendChild(casePanel);
-            card.appendChild(caseDetails);
-          }
           if (canTeacherEdit) {
             const caseDetails = document.createElement("details");
             caseDetails.className = "inline inline-details";
@@ -7101,33 +7017,6 @@
           stem.className = "stem";
           stem.textContent = q.stem || "";
           card.appendChild(stem);
-          if (!isTeacher) {
-            const stemDetails = document.createElement("details");
-            stemDetails.className = "inline inline-details";
-            stemDetails.classList.add("guest-report");
-            const stemSummary = document.createElement("summary");
-            stemSummary.className = "inline-summary";
-            stemSummary.textContent = "問題文の誤りを報告";
-            stemDetails.appendChild(stemSummary);
-            const stemPanel = document.createElement("div");
-            stemPanel.className = "edit-panel";
-            const stemArea = document.createElement("textarea");
-            stemArea.rows = 3;
-            stemArea.value = q.stem || "";
-            stemPanel.appendChild(stemArea);
-            const stemNote = document.createElement("input");
-            stemNote.type = "text";
-            stemNote.placeholder = "コメント（必須）";
-            stemPanel.appendChild(stemNote);
-            const stemSubmit = document.createElement("button");
-            stemSubmit.textContent = "提案を送信";
-            stemSubmit.addEventListener("click", () => {
-              submitGuestEditRequest(q.serial, "stem", { stem: stemArea.value }, stemNote.value);
-            });
-            stemPanel.appendChild(stemSubmit);
-            stemDetails.appendChild(stemPanel);
-            card.appendChild(stemDetails);
-          }
           if (canTeacherEdit) {
             const stemDetails = document.createElement("details");
             stemDetails.className = "inline inline-details";
@@ -7194,32 +7083,6 @@
             ul.appendChild(li);
           });
           card.appendChild(ul);
-          if (!isTeacher) {
-            const choiceDetails = document.createElement("details");
-            choiceDetails.className = "inline inline-details";
-            choiceDetails.classList.add("guest-report");
-            const choiceSummary = document.createElement("summary");
-            choiceSummary.className = "inline-summary";
-            choiceSummary.textContent = "選択肢の誤りを報告";
-            choiceDetails.appendChild(choiceSummary);
-            const choicePanel = document.createElement("div");
-            choicePanel.className = "edit-panel";
-            const choiceInputs = buildChoiceInputs(q.choices || []);
-            choicePanel.appendChild(choiceInputs.wrap);
-            const choiceNote = document.createElement("input");
-            choiceNote.type = "text";
-            choiceNote.placeholder = "コメント（必須）";
-            choicePanel.appendChild(choiceNote);
-            const choiceSubmit = document.createElement("button");
-            choiceSubmit.textContent = "提案を送信";
-            choiceSubmit.addEventListener("click", () => {
-              const next = getChoiceInputValues(choiceInputs.inputs);
-              submitGuestEditRequest(q.serial, "choices", { choices: next }, choiceNote.value);
-            });
-            choicePanel.appendChild(choiceSubmit);
-            choiceDetails.appendChild(choicePanel);
-            card.appendChild(choiceDetails);
-          }
           if (canTeacherEdit) {
             const choiceDetails = document.createElement("details");
             choiceDetails.className = "inline inline-details";
@@ -7444,50 +7307,6 @@
             }
           }
           tags.appendChild(tagDesc);
-          if (!isTeacher) {
-            const tagDetails = document.createElement("details");
-            tagDetails.className = "inline inline-details";
-            tagDetails.classList.add("guest-report");
-            const tagSummary = document.createElement("summary");
-            tagSummary.className = "inline-summary";
-            tagSummary.textContent = "タグ修正を提案";
-            tagDetails.appendChild(tagSummary);
-            const tagPanel = document.createElement("div");
-            tagPanel.className = "edit-panel";
-            const tagRemoveWrap = document.createElement("div");
-            (q.tags || []).forEach(tag => {
-              const lbl = document.createElement("label");
-              const cb = document.createElement("input");
-              cb.type = "checkbox";
-              cb.value = tag;
-              lbl.appendChild(cb);
-              lbl.appendChild(document.createTextNode("削除: " + tag));
-              tagRemoveWrap.appendChild(lbl);
-            });
-            tagPanel.appendChild(tagRemoveWrap);
-            const tagAdd = document.createElement("input");
-            tagAdd.type = "text";
-            tagAdd.placeholder = "追加タグ（カンマ区切り）";
-            tagPanel.appendChild(tagAdd);
-            const tagNote = document.createElement("input");
-            tagNote.type = "text";
-            tagNote.placeholder = "コメント（必須）";
-            tagPanel.appendChild(tagNote);
-            const tagSubmit = document.createElement("button");
-            tagSubmit.textContent = "提案を送信";
-            tagSubmit.addEventListener("click", () => {
-              const remove = Array.from(tagRemoveWrap.querySelectorAll("input:checked")).map(cb => cb.value);
-              const add = tagAdd.value.split(",").map(t => t.trim()).filter(Boolean);
-              if (!add.length && !remove.length) {
-                alert("追加または削除を入力してください。");
-                return;
-              }
-              submitGuestEditRequest(q.serial, "tag", { add, remove }, tagNote.value);
-            });
-            tagPanel.appendChild(tagSubmit);
-            tagDetails.appendChild(tagPanel);
-            tags.appendChild(tagDetails);
-          }
           if (canTeacherEdit) {
             const tagDetails = document.createElement("details");
             tagDetails.className = "inline inline-details";
@@ -7555,57 +7374,6 @@
               subs.appendChild(link);
             });
           }
-          if (!isTeacher) {
-            const subDetails = document.createElement("details");
-            subDetails.className = "inline inline-details";
-            subDetails.classList.add("guest-report");
-            const subSummary = document.createElement("summary");
-            subSummary.className = "inline-summary";
-            subSummary.textContent = "小項目修正を提案";
-            subDetails.appendChild(subSummary);
-            const subPanel = document.createElement("div");
-            subPanel.className = "edit-panel";
-            const subRemoveWrap = document.createElement("div");
-            (q.subtopics || []).forEach(name => {
-              const lbl = document.createElement("label");
-              const cb = document.createElement("input");
-              cb.type = "checkbox";
-              cb.value = name;
-              lbl.appendChild(cb);
-              lbl.appendChild(document.createTextNode("削除: " + name));
-              subRemoveWrap.appendChild(lbl);
-            });
-            subPanel.appendChild(subRemoveWrap);
-            const subSelect = document.createElement("select");
-            subSelect.multiple = true;
-            subSelect.style.width = "100%";
-            const catalog = state.subtopicCatalog[q.subject] || [];
-            catalog.forEach(name => {
-              const opt = document.createElement("option");
-              opt.value = name;
-              opt.textContent = name;
-              subSelect.appendChild(opt);
-            });
-            subPanel.appendChild(subSelect);
-            const subNote = document.createElement("input");
-            subNote.type = "text";
-            subNote.placeholder = "コメント（必須）";
-            subPanel.appendChild(subNote);
-            const subSubmit = document.createElement("button");
-            subSubmit.textContent = "提案を送信";
-            subSubmit.addEventListener("click", () => {
-              const remove = Array.from(subRemoveWrap.querySelectorAll("input:checked")).map(cb => cb.value);
-              const add = Array.from(subSelect.selectedOptions).map(opt => opt.value);
-              if (!add.length && !remove.length) {
-                alert("追加または削除を入力してください。");
-                return;
-              }
-              submitGuestEditRequest(q.serial, "subtopic", { add, remove }, subNote.value);
-            });
-            subPanel.appendChild(subSubmit);
-            subDetails.appendChild(subPanel);
-            subs.appendChild(subDetails);
-          }
           if (canTeacherEdit) {
             const subDetails = document.createElement("details");
             subDetails.className = "inline inline-details";
@@ -7663,36 +7431,6 @@
           const answerNote = AhakiQuestions.getAnswerNote(q);
           if (answerNote) answer.textContent += ` / 注記: ${answerNote}`;
           card.appendChild(answer);
-          if (!isTeacher) {
-            const answerDetails = document.createElement("details");
-            answerDetails.className = "inline inline-details";
-            answerDetails.classList.add("guest-report");
-            const answerSummary = document.createElement("summary");
-            answerSummary.className = "inline-summary";
-            answerSummary.textContent = "模範解答の誤りを報告";
-            answerDetails.appendChild(answerSummary);
-            const answerPanel = document.createElement("div");
-            answerPanel.className = "edit-panel";
-            const selector = buildAnswerSelector(
-              q.choices || [],
-              getAnswerIndices(q),
-              q.answer_none
-            );
-            answerPanel.appendChild(selector.wrap);
-            const answerNote = document.createElement("input");
-            answerNote.type = "text";
-            answerNote.placeholder = "コメント（必須）";
-            answerPanel.appendChild(answerNote);
-            const answerSubmit = document.createElement("button");
-            answerSubmit.textContent = "提案を送信";
-            answerSubmit.addEventListener("click", () => {
-              const value = selector.getValue();
-              submitGuestEditRequest(q.serial, "answer", value, answerNote.value);
-            });
-            answerPanel.appendChild(answerSubmit);
-            answerDetails.appendChild(answerPanel);
-            card.appendChild(answerDetails);
-          }
           if (canTeacherEdit) {
             const answerDetails = document.createElement("details");
             answerDetails.className = "inline inline-details";
@@ -7779,40 +7517,6 @@
               });
               expHeader.appendChild(select);
             }
-            const expDetails = document.createElement("details");
-            expDetails.className = "inline inline-details";
-            expDetails.classList.add("guest-report");
-            const expSummary = document.createElement("summary");
-            expSummary.className = "inline-summary";
-            expSummary.textContent = "解説修正を提案";
-            expDetails.appendChild(expSummary);
-            const expPanel = document.createElement("div");
-            expPanel.className = "edit-panel";
-            const expArea = document.createElement("textarea");
-            expArea.rows = 4;
-            expArea.value = expText || "";
-            expPanel.appendChild(expArea);
-            const expNote = document.createElement("input");
-            expNote.type = "text";
-            expNote.placeholder = "コメント（必須）";
-            expPanel.appendChild(expNote);
-            const expSubmit = document.createElement("button");
-            expSubmit.textContent = "提案を送信";
-            expSubmit.addEventListener("click", () => {
-              if (!expArea.value.trim()) {
-                alert("解説を入力してください。");
-                return;
-              }
-              submitGuestEditRequest(
-                q.serial,
-                "explanation",
-                { explanation: expArea.value },
-                expNote.value
-              );
-            });
-            expPanel.appendChild(expSubmit);
-            expDetails.appendChild(expPanel);
-            expHeader.appendChild(expDetails);
           }
           if (canTeacherEdit) {
             const source = q.explanation_latest_source || "";
@@ -9795,7 +9499,7 @@
               !topPanels.hidden &&
               target instanceof Node &&
               !topPanels.contains(target) &&
-              target !== menuToggleBtn
+              !menuToggleBtn.contains(target)
             ) {
               closeTopPanels();
             }
@@ -9808,7 +9512,7 @@
               if (
                 target instanceof Node &&
                 !topPanels.contains(target) &&
-                target !== menuToggleBtn
+                !menuToggleBtn.contains(target)
               ) {
                 closeTopPanels();
               }
@@ -10088,14 +9792,6 @@
           });
         }
 
-        const reportModeToggle = document.getElementById("reportModeToggle");
-        if (reportModeToggle) {
-          reportModeToggle.addEventListener("change", () => {
-            state.reportMode = reportModeToggle.checked;
-            saveTagVisibility();
-            document.body.classList.toggle("report-mode", state.reportMode);
-          });
-        }
         const editModeToggle = document.getElementById("editModeToggle");
         if (editModeToggle) {
           editModeToggle.addEventListener("change", () => {
@@ -10191,28 +9887,6 @@
 
       init();
 
-      function sendReport(serial, kind, button, comment) {
-        const anonId = getAnonId();
-        if (supabaseClient) {
-          supabaseClient
-            .from("feedback")
-            .insert([{ serial, kind, anon_id: anonId, comment: comment }])
-            .then(({ error }) => {
-              if (error) {
-                button.classList.remove("reported");
-                console.warn("報告に失敗しました。", error);
-                announceStatusNow("報告の送信に失敗しました");
-                return;
-              }
-              button.classList.add("reported");
-              announceStatusNow("報告を送信しました");
-            });
-          return;
-        }
-        button.classList.remove("reported");
-        announceStatusNow("報告先が未設定です。この画面からローカル管理アプリへは送信できません。管理アプリで報告するか、管理者へ連絡してください。");
-      }
-
       function initAuthUI() {
         const status = document.getElementById("authStatus");
         const form = document.getElementById("authForm");
@@ -10230,8 +9904,6 @@
         const recoveryPasswordConfirm = document.getElementById("recoveryPasswordConfirm");
         const recoverySaveBtn = document.getElementById("recoverySaveBtn");
         const historyPanel = document.getElementById("historyPanel");
-        const reportModeWrap = document.getElementById("reportModeWrap");
-        const reportModeToggle = document.getElementById("reportModeToggle");
         const editModeWrap = document.getElementById("editModeWrap");
         const editModeToggle = document.getElementById("editModeToggle");
         const topPanels = document.getElementById("topPanels");
@@ -10276,7 +9948,6 @@
           panel.hidden = true;
           toggleBtn.hidden = true;
           if (historyPanel) historyPanel.hidden = true;
-          if (reportModeWrap) reportModeWrap.hidden = true;
           if (editModeWrap) editModeWrap.hidden = true;
           return;
         }
@@ -10438,6 +10109,7 @@
         });
 
       async function updateAuthUI(session, _meta) {
+        document.getElementById("feedbackInboxLink").hidden = getUserRole(session?.user) !== "admin";
         const snapshot = buildAuthRenderSnapshot(session);
         if (snapshot === state.authRenderSnapshot) {
           const role = snapshot === "guest"
@@ -10481,7 +10153,6 @@
 	          if (practiceRatingPanel) practiceRatingPanel.hidden = true;
 	          if (answerTrendPanel) answerTrendPanel.hidden = true;
           if (adminLink) adminLink.hidden = true;
-          if (reportModeWrap) reportModeWrap.hidden = false;
           if (editModeWrap) editModeWrap.hidden = true;
           applyProgressFilterVisibility();
           applyAnsweredFilterVisibility();
@@ -10537,7 +10208,6 @@
 	            if (practiceRatingPanel) practiceRatingPanel.hidden = !isRoleAtLeast("teacher");
 	            if (answerTrendPanel) answerTrendPanel.hidden = !isRoleAtLeast("teacher");
             if (adminLink) adminLink.hidden = !isRoleAtLeast("teacher");
-            if (reportModeWrap) reportModeWrap.hidden = isRoleAtLeast("teacher");
             if (editModeWrap) {
               const canEditToggle = isRoleAtLeast("teacher");
               editModeWrap.hidden = !canEditToggle;
@@ -10574,67 +10244,6 @@
         }
         renderResults(filterQuestions());
       }
-      }
-
-      function submitEditRequest(serial, kind, payload, note) {
-        if (!supabaseClient) {
-          alert("Supabaseが設定されていません。");
-          return;
-        }
-        const session = state.teacherSession;
-        if (!session || !session.user) {
-          alert("教師ログインが必要です。");
-          return;
-        }
-        const body = {
-          serial: serial,
-          kind: kind,
-          payload: payload || {},
-          note: note || "",
-          status: "open",
-          created_by: session.user.id,
-          created_email: session.user.email
-        };
-        supabaseClient
-          .from("edit_requests")
-          .insert([body])
-          .then(({ error }) => {
-            if (error) {
-              alert("送信に失敗しました。");
-              return;
-            }
-            alert("編集提案を送信しました。");
-          });
-      }
-
-      function submitGuestEditRequest(serial, kind, payload, note) {
-        if (!supabaseClient) {
-          alert("Supabaseが設定されていません。");
-          return;
-        }
-        if (!note || !note.trim()) {
-          alert("コメントを入力してください。");
-          return;
-        }
-        const body = {
-          serial: serial,
-          kind: kind,
-          payload: payload || {},
-          note: note.trim(),
-          status: "open",
-          created_by: getAnonId(),
-          created_email: "guest"
-        };
-        supabaseClient
-          .from("edit_requests")
-          .insert([body])
-          .then(({ error }) => {
-            if (error) {
-              alert("送信に失敗しました。");
-              return;
-            }
-            alert("提案を送信しました。");
-          });
       }
 
       function updateEditRequestStatus(id, status) {
@@ -11674,63 +11283,6 @@
         };
       }
 
-      function buildReportRequest(serial, kind, label) {
-        const panelId = `report-${serial}-${kind}`.replace(/[^a-zA-Z0-9_-]/g, "-");
-        const button = document.createElement("button");
-        button.className = "request-btn";
-        button.textContent = label;
-        button.setAttribute("aria-label", `${label}を送信`);
-        button.setAttribute("aria-expanded", "false");
-        button.setAttribute("aria-controls", panelId);
-
-        const panel = document.createElement("div");
-        panel.className = "request-panel";
-        panel.hidden = true;
-        panel.id = panelId;
-
-        const textarea = document.createElement("textarea");
-        textarea.rows = 3;
-        textarea.placeholder = "修正内容のコメント（必須）";
-        textarea.setAttribute("aria-label", `${label}のコメント`);
-
-        const error = document.createElement("div");
-        error.className = "note";
-        error.textContent = "コメントを入力してください。";
-        error.hidden = true;
-
-        const submit = document.createElement("button");
-        submit.textContent = "送信";
-
-        button.addEventListener("click", () => {
-          panel.hidden = !panel.hidden;
-          if (!panel.hidden) {
-            textarea.focus();
-          }
-          button.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
-        });
-
-        submit.addEventListener("click", () => {
-          const comment = textarea.value.trim();
-          if (!comment) {
-            error.hidden = false;
-            textarea.setAttribute("aria-invalid", "true");
-            return;
-          }
-          error.hidden = true;
-          textarea.removeAttribute("aria-invalid");
-          sendReport(serial, kind, button, comment);
-          textarea.value = "";
-          panel.hidden = true;
-          button.setAttribute("aria-expanded", "false");
-        });
-
-        panel.appendChild(textarea);
-        panel.appendChild(error);
-        panel.appendChild(submit);
-
-        return { button, panel };
-      }
-
       function handleAnswerSelection(question, selectedIndex, button) {
         if (hasSessionAnswered(question.serial)) {
           return;
@@ -12180,7 +11732,6 @@
         const answeredFilterRaw = localStorage.getItem("answeredFilter");
         const tagsRaw = localStorage.getItem("showTags");
         const subsRaw = localStorage.getItem("showSubtopics");
-        const reportRaw = localStorage.getItem("reportMode");
         const editModeRaw = localStorage.getItem("editMode");
         const modeRaw = localStorage.getItem("uiMode");
         const fontRaw = localStorage.getItem("fontScale");
@@ -12213,9 +11764,6 @@
             answeredFilterEl.value = "all";
           }
         }
-        if (reportRaw !== null) {
-          state.reportMode = reportRaw === "true";
-        }
         if (editModeRaw !== null) {
           state.editMode = editModeRaw === "true";
         }
@@ -12239,7 +11787,6 @@
         }
         const tagsToggle = document.getElementById("showTagsToggle");
         const subsToggle = document.getElementById("showSubtopicsToggle");
-        const reportModeToggle = document.getElementById("reportModeToggle");
         const editModeToggle = document.getElementById("editModeToggle");
         const modeSelect = document.getElementById("uiModeSelect");
         const fontSelect = document.getElementById("fontScaleSelect");
@@ -12249,7 +11796,6 @@
         const ttsQualitySelect = document.getElementById("ttsQualitySelect");
         if (tagsToggle) tagsToggle.checked = state.showTags;
         if (subsToggle) subsToggle.checked = state.showSubtopics;
-        if (reportModeToggle) reportModeToggle.checked = state.reportMode;
         if (editModeToggle) editModeToggle.checked = state.editMode;
         if (modeSelect) modeSelect.value = state.uiMode;
         if (fontSelect) fontSelect.value = state.fontScale;
@@ -12257,7 +11803,6 @@
         if (contrastToggle) contrastToggle.checked = state.highContrast;
         if (shortcutToggle) shortcutToggle.checked = state.keyboardShortcutsEnabled;
         if (ttsQualitySelect) ttsQualitySelect.value = normalizeTtsQuality(state.ttsQuality);
-        document.body.classList.toggle("report-mode", state.reportMode);
         applyUiPreferences();
       }
 
@@ -12270,7 +11815,6 @@
         if (answerToggle) localStorage.setItem("showAnswer", String(answerToggle.checked));
         if (explanationToggle) localStorage.setItem("showExplanation", String(explanationToggle.checked));
         if (answeredFilterEl) localStorage.setItem("answeredFilter", answeredFilterEl.value);
-        localStorage.setItem("reportMode", String(state.reportMode));
         localStorage.setItem("editMode", String(state.editMode));
         localStorage.setItem("uiMode", state.uiMode);
         localStorage.setItem("fontScale", state.fontScale);

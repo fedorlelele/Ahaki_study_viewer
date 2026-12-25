@@ -277,6 +277,7 @@
         }
       }
     </style>
+    <link rel="stylesheet" href="./shared/feedback.css?v=1">
   </head>
   <body>
     <a href="#main" class="skip-link">本文へスキップ</a>
@@ -285,6 +286,7 @@
       <h1>Ahaki かんたんビュー</h1>
       <div class="subtitle">視覚障害者・音声操作向けの簡易インターフェース</div>
       <div class="top-actions">
+        <button type="button" data-feedback="general" aria-haspopup="dialog" class="btn-secondary">フィードバック</button>
         <a id="mainViewLink" href="./index.html">高機能ビューを開く</a>
         <a href="./print_export.html">プリント作成ビュー</a>
         <a id="analyticsMenuLink" href="./analytics.html" hidden>データ分析へ</a>
@@ -386,6 +388,7 @@
         <ul class="choices" id="choices" role="listbox" aria-label="選択肢"></ul>
         <div class="actions">
           <button id="confirmBtn">回答を確定</button>
+          <button type="button" id="simpleFeedback" data-feedback="current" aria-haspopup="dialog" disabled>この問題のフィードバック</button>
           <button id="simpleSchoolChat" type="button" aria-controls="school-chat-panel" aria-expanded="false">学校AIに質問</button>
           <span class="study-material-actions">
             <a id="simpleQuestionQa" href="./index.html">みんなのQ&amp;A</a>
@@ -434,6 +437,7 @@
         <div class="actions">
           <button id="resultBack">問題に戻る</button>
           <button id="resultNext">次の問題へ</button>
+          <button type="button" id="resultFeedback" hidden data-feedback="current" data-category="explanation" aria-haspopup="dialog">解説のフィードバック</button>
           <button id="resultSchoolChat" type="button" aria-controls="school-chat-panel" hidden>学校AIに質問</button>
           <button class="topBtn" id="resultTop" type="button">トップへ戻る</button>
         </div>
@@ -454,7 +458,8 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.106.2/dist/umd/supabase.js" integrity="sha256-6MVI+htiTxo+/n5J4b2QjlkOKQoQWjglES7N1nZf0Xw=" crossorigin="anonymous"></script>
     <script src="./config.js"></script>
     <script src="./shared/questions.js"></script>
-    <script src="./shared/desktop-downloads.js?v=15"></script>
+    <script src="./shared/feedback.js?v=1"></script>
+    <script src="./shared/desktop-downloads.js?v=16"></script>
     <script src="./shared/study-tools.js?v=2"></script>
     <script src="https://cdn.jsdelivr.net/npm/marked@18.0.5/lib/marked.umd.js" integrity="sha256-LcR2nf3in1HHrKGlOcZAfHicjqZEz4t9Ad7SipwdgAs=" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.15/dist/purify.min.js" integrity="sha256-8mOwU2ngUPoXXU7LnJNY60JTYC1RApet+zHfSLLxxNU=" crossorigin="anonymous"></script>
@@ -469,9 +474,14 @@
         window.supabase && SUPABASE_URL && SUPABASE_KEY
           ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
           : null;
+      window.AsvFeedback?.mountWeb({source:"simple", client:supabaseClient,
+        exists:serial => !state.questions.length || state.questions.some(q => q.serial === serial),
+        context:button => button.dataset.feedback === "current" ? {serial:state.displayedQuestion?.serial || ""} : {}});
       const SIMPLE_SESSION_KEY = "simple_session_v1";
       const simpleSchoolChat = document.getElementById("simpleSchoolChat");
       const resultSchoolChat = document.getElementById("resultSchoolChat");
+      const simpleFeedback = document.getElementById("simpleFeedback");
+      const resultFeedback = document.getElementById("resultFeedback");
       const simpleDeepDive = document.getElementById("simpleDeepDive");
       const simpleQuestionQa = document.getElementById("simpleQuestionQa");
       let schoolChatPanel = null;
@@ -1060,6 +1070,8 @@
       function showStudySetError(message) {
         schoolChatPanel?.close(false);
         resultSchoolChat.hidden = true;
+        simpleFeedback.disabled = true;
+        resultFeedback.hidden = true;
         questionRenderGuard.cancel();
         state.displayedQuestion = null;
         state.filtered = [];
@@ -1244,6 +1256,8 @@
         if (base?.serial !== state.displayedQuestion?.serial) schoolChatPanel?.close(false);
         simpleSchoolChat.disabled = true;
         resultSchoolChat.hidden = true;
+        simpleFeedback.disabled = true;
+        resultFeedback.hidden = true;
         simpleQuestionQa.hidden = true;
         simpleDeepDive.hidden = true;
         state.displayedQuestion = null;
@@ -1271,6 +1285,8 @@
         confirmBtn.disabled = false;
         simpleSchoolChat.disabled = false;
         resultSchoolChat.hidden = false;
+        simpleFeedback.disabled = false;
+        resultFeedback.hidden = false;
         simpleSchoolChat.dataset.schoolChatSerial = q.serial;
         simpleQuestionQa.href = "./index.html?q=" + encodeURIComponent(q.serial) + "#community-qa";
         simpleQuestionQa.hidden = false;
@@ -1675,7 +1691,7 @@
         const topBtn = resultTop || resultOverlay.querySelector(".topBtn");
         if (e.key === "Tab") {
           e.preventDefault();
-          const order = [resultBack, resultNext, resultSchoolChat, topBtn].filter((btn) => btn && !btn.hidden);
+          const order = [resultBack, resultNext, resultFeedback, resultSchoolChat, topBtn].filter((btn) => btn && !btn.hidden);
           const idx = order.indexOf(document.activeElement);
           const delta = e.shiftKey ? -1 : 1;
           const next = order[(idx + delta + order.length) % order.length] || order[0];
@@ -1708,6 +1724,8 @@
               resultOverlay.classList.remove("show");
               restoreQuestionFocus();
             }
+          } else if (document.activeElement === resultFeedback) {
+            resultFeedback.click();
           } else if (document.activeElement === resultSchoolChat) {
             openSchoolChat();
           } else if (document.activeElement === topBtn) {

@@ -65,8 +65,8 @@ HTML_PAGE = """<!doctype html>
     <div class="tabs" role="tablist" aria-label="管理タブ">
       <button class="tab active" data-target="prompts" role="tab" aria-selected="true">プロンプト</button>
       <button class="tab" data-target="imports" role="tab">インポート</button>
-      <button class="tab" data-target="edits" role="tab">編集提案</button>
-      <button class="tab" data-target="reports" role="tab">報告一覧</button>
+      <button class="tab" data-target="edits" role="tab">旧編集提案</button>
+      <button class="tab" data-target="reports" role="tab">旧報告一覧</button>
       <button class="tab" data-target="cloud" role="tab">クラウド集計</button>
       <button class="tab" data-target="preview" role="tab">検索・プレビュー</button>
       <button class="tab" data-target="missing" role="tab">未設定一覧</button>
@@ -256,7 +256,8 @@ HTML_PAGE = """<!doctype html>
     </div>
 
     <div class="section" data-section="reports" hidden>
-      <h2>報告一覧</h2>
+      <h2>旧報告一覧</h2>
+      <p>Web・Mac・Windows版の新しい投稿は、<a href="https://fedorlelele.github.io/Ahaki_study_viewer/web_app/admin.html#feedbackInbox" target="_blank" rel="noopener noreferrer">Web管理画面のフィードバック受信箱</a>で確認できます。</p>
       <p class="note">Supabaseのfeedbackを参照します（SUPABASE_URL / SUPABASE_SERVICE_KEY が必要）。</p>
       <button id="loadReports">報告を表示</button>
       <div class="report-panel">
@@ -282,7 +283,8 @@ HTML_PAGE = """<!doctype html>
     </div>
 
     <div class="section" data-section="edits" hidden>
-      <h2>編集提案</h2>
+      <h2>旧編集提案</h2>
+      <p>Web・Mac・Windows版の新しい投稿は、<a href="https://fedorlelele.github.io/Ahaki_study_viewer/web_app/admin.html#feedbackInbox" target="_blank" rel="noopener noreferrer">Web管理画面のフィードバック受信箱</a>で確認できます。</p>
       <p class="note">Supabaseのedit_requestsを参照します（SUPABASE_URL / SUPABASE_SERVICE_KEY が必要）。</p>
       <button id="loadEditRequests">編集提案を表示</button>
       <div class="row">
@@ -297,7 +299,7 @@ HTML_PAGE = """<!doctype html>
       <label>取得件数（最大）</label>
       <input id="cloudLimit" type="number" value="1000" min="1" />
       <div class="row">
-        <button id="loadCloudFeedback">報告一覧を表示</button>
+        <button id="loadCloudFeedback">旧報告一覧を表示</button>
         <button id="loadCloudAnswers">正答率集計を表示</button>
       </div>
       <div id="cloudFeedbackResult"></div>
