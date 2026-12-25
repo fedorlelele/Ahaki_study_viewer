@@ -1,9 +1,9 @@
 name: ASV for Windows
 on:
   push:
-    paths: ['windows_app/**', 'mac_app/scripts/package_data.py', 'docs/output/web/questions*.json', '.github/workflows/asv-windows.yml']
+    paths: ['windows_app/**', 'web_app/shared/feedback.*', 'mac_app/scripts/package_data.py', 'docs/output/web/questions*.json', '.github/workflows/asv-windows.yml']
   pull_request:
-    paths: ['windows_app/**', 'mac_app/scripts/package_data.py', 'docs/output/web/questions*.json', '.github/workflows/asv-windows.yml']
+    paths: ['windows_app/**', 'web_app/shared/feedback.*', 'mac_app/scripts/package_data.py', 'docs/output/web/questions*.json', '.github/workflows/asv-windows.yml']
   workflow_dispatch:
 permissions:
   contents: read

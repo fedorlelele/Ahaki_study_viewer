@@ -164,6 +164,13 @@ export async function checkNativeMenu(session, page) {
         delete globalThis.menuUpdateChecks;
       });
     }
+    await select('H', 'F', 'Alt+H', 'F');
+    const feedback = page.locator('#asv-feedback-dialog');
+    await feedback.waitFor();
+    assert.equal(await feedback.locator('[name=category]').inputValue(), 'request');
+    assert.equal(await feedback.locator('[name=serial]').inputValue(), '');
+    await page.keyboard.press('Escape');
+    await feedback.waitFor({state:'detached'});
     await select('S', 'F', 'Alt+S', 'F');
     await page.waitForFunction(() => document.activeElement.id === 'search');
     assert.equal(await page.locator('#search').inputValue(), '');

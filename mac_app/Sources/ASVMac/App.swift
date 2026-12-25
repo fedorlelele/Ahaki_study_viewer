@@ -57,6 +57,9 @@ private struct StudyCommands: Commands {
                 }
             }
         }
+        CommandGroup(after: .help) {
+            Button("フィードバックを送る…") { context?.feedback() }.disabled(context == nil)
+        }
         CommandMenu("学習") {
             ForEach(StudyAction.allCases.filter { !$0.isTextSizeAction }) { action in
                 if [.previous, .choice1, .retry, .read, .ask].contains(action) { Divider() }

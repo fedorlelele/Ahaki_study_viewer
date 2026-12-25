@@ -4,6 +4,7 @@ import {join, extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {createQuestionBank} from './question-bank.mjs';
+import {createSchoolAPI, schoolStore} from './school-api.mjs';
 import {createDesktopChat} from './desktop-chat.mjs';
 import {createSpeech} from './speech.mjs';
 import {createUpdater} from './updates.mjs';
@@ -39,6 +40,10 @@ function start() {
     if (url.host !== 'local' || request.method !== 'GET') return new Response(null,{status:403});
     const path = url.pathname.slice(1);
     const [folder,file] = path.split('/');
+    if (path === 'shared/feedback.js' || path === 'shared/feedback.css') {
+      const shared = app.isPackaged ? join(process.resourcesPath,'feedback') : join(root,'../web_app/shared');
+      return new Response(await readFile(join(shared,file)),{headers:{'Content-Type':mime[extname(path)],'X-Content-Type-Options':'nosniff'}});
+    }
     if (!(folder === 'renderer' && path === 'renderer/' + file && rendererFiles.has(file)) &&
         path !== 'node_modules/marked/lib/marked.esm.js') return new Response(null,{status:404});
     return new Response(await readFile(join(root,path)),{headers:{'Content-Type':mime[extname(path)],
@@ -62,7 +67,13 @@ function start() {
       filters:[{name:'読み辞書（Jukugo.usr）',extensions:['usr']},{name:'すべてのファイル',extensions:['*']}]});
     return result.canceled ? null : result.filePaths[0];
   }});
-  chat = createDesktopChat({userData,safeStorage,openExternal:openLink,emit:e => send('chat:changed',e)});
+  const school = createSchoolAPI({store:schoolStore(userData,safeStorage)});
+  handle('feedback:submit', async payload => {
+    if (process.env.ASV_TEST_OFFLINE === '1') return {ok:false,message:'オフラインです。接続して再試行してください。'};
+    try { return await school.submitFeedback(payload); }
+    catch (error) { return {ok:false,message:error.message}; }
+  });
+  chat = createDesktopChat({school,userData,safeStorage,openExternal:openLink,emit:e => send('chat:changed',e)});
   const updates = createUpdater({version:app.getVersion(),arch:process.arch,cache:join(app.getPath('temp'),'ASV-updates'),
     notify:s => send('updates:changed',s), install: async path => {
       if (!app.isPackaged || process.platform !== 'win32') throw new Error('更新はインストール済みのWindows版で実行してください。');

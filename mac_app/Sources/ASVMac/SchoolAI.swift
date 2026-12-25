@@ -361,6 +361,17 @@ final class SchoolAI: ObservableObject {
         return try await task.value.access
     }
 
+    func submitFeedback(_ draft: FeedbackDraft, id: UUID) async throws -> Int {
+        struct Receipt: Decodable { let ok: Bool, id: Int }
+        let owner = generation
+        let access = session == nil ? nil : try await token()
+        try requireGeneration(owner)
+        let receipt = try await client().desktopAI("feedback", token: access, method: "POST",
+                                                   body: draft.payload(id: id), as: Receipt.self)
+        guard receipt.ok, receipt.id > 0 else { throw SchoolFailure("もう一度送信してください。") }
+        return receipt.id
+    }
+
     func requestCode(to address: String) async {
         guard !changingAccount, session == nil else { return }
         guard let email = StudyWebService.schoolEmail(address) else {

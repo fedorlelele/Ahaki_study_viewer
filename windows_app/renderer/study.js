@@ -27,6 +27,21 @@ let activeSharedQuery = null;
 let currentSearchPage = -1;
 let resultsHiddenForChat = false;
 
+let feedbackForm;
+function openFeedback(trigger, serial = '') {
+  feedbackForm ??= window.AsvFeedback.create({
+    source:'windows', send:data => api.submitFeedback(data),
+    exists:id => !index.length || index.some(row => row.q.serial === id)
+  });
+  stopReading(false);
+  feedbackForm.open(trigger, {serial});
+}
+$('feedback-open').onclick = event => openFeedback(event.currentTarget);
+$('problem-feedback').onclick = event => {
+  const q = selected();
+  if (q) openFeedback(event.currentTarget,q.serial);
+};
+
 function readObject(key) {
   try {
     const value = JSON.parse(localStorage.getItem(key));
@@ -533,7 +548,7 @@ function enabledMenuCommands() {
   if (prefs.size < 40) enabled.push('larger');
   if (prefs.size > 14) enabled.push('smaller');
   if (document.querySelector('dialog[open]')) return enabled;
-  enabled.push('settings','updates','lookup','search');
+  enabled.push('settings','updates','feedback','lookup','search');
   if (index.length) enabled.push('browse');
   const q = selected();
   if (q) {
@@ -554,7 +569,9 @@ let settingsReturnFocus;
 if (api.menu) {
   api.menu.subscribe(id => {
     if (!enabledMenuCommands().includes(id)) return;
-    if (id === 'settings' || id === 'updates') {
+    if (id === 'feedback') {
+      openFeedback(document.activeElement);
+    } else if (id === 'settings' || id === 'updates') {
       settingsReturnFocus = document.activeElement;
       openSettings(id === 'updates');
     } else if (id === 'browse') {

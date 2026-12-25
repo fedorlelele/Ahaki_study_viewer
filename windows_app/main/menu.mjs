@@ -23,7 +23,7 @@ const sections = [
     null,command('read','R'),command('stop','O'),null,command('community','Q','みんなのQ&A'),command('deep','D','深掘り解説'),
     command('ask','A','この問題について質問')
   ]],
-  ['ヘルプ(&H)', [command('updates','U','アップデートを確認…')]]
+  ['ヘルプ(&H)', [command('updates','U','アップデートを確認…'),command('feedback','F','フィードバックを送る…')]]
 ];
 
 function followMenuContrast(window, koffi, user32, hwnd, bar, redraw) {

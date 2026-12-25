@@ -25,6 +25,8 @@ extension StudyWebService {
             let hint: String
             let path = request.url?.path
             switch (response.statusCode, path) {
+            case (429, "/feedback"): hint = "時間をおいてもう一度送信してください。"
+            case (_, "/feedback"): hint = "フィードバックを送信できません（HTTP \(response.statusCode)）。"
             case (429, "/auth/v1/otp"), (429, "/auth/v1/verify"):
                 hint = "短時間に認証が繰り返されました。しばらく待ってからお試しください。"
             case (400...499, "/auth/v1/verify"):
@@ -118,7 +120,7 @@ extension StudyWebService {
     public func desktopAI<T: Decodable>(_ path: String, token: String? = nil, publicationKey: String? = nil, query: [URLQueryItem] = [],
                                         method: String = "GET", body: [String: Any]? = nil, as: T.Type) async throws -> T {
         var req = try request(aiWorker.appendingPathComponent(path), query: query)
-        req.timeoutInterval = 150
+        req.timeoutInterval = path == "feedback" ? 25 : 150
         req.httpMethod = method
         if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let publicationKey { req.setValue(publicationKey, forHTTPHeaderField: "X-ASV-Personal-Key") }

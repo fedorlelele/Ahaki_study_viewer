@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('asv', {
     subscribe: fn => subscribe('menu:command',fn),
     update: state => ipcRenderer.invoke('menu:state',state)
   } : null,
+  submitFeedback: data => ipcRenderer.invoke('feedback:submit',data),
   answers: {upload: (anonId, events) => ipcRenderer.invoke('answers:upload', anonId, events)},
   home: () => ipcRenderer.invoke('study:home'),
   deepDive: serial => ipcRenderer.invoke('study:deep-dive', serial),

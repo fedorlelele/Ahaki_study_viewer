@@ -11,7 +11,7 @@ struct QuestionReader: View {
     let problem: ExamQuestion
     let choice: Int?
     var headingFocused: AccessibilityFocusState<Bool>.Binding
-    let respond: (Int) -> Void, retry: () -> Void, read: () -> Void, ask: () -> Void
+    let respond: (Int) -> Void, retry: () -> Void, read: () -> Void, ask: () -> Void, report: () -> Void
     let reveal: (Anchor) -> Void
 
     var body: some View {
@@ -69,6 +69,7 @@ struct QuestionReader: View {
             QuestionSupplements(problem: problem).id(problem.id)
             Button(action: ask) { Label("この問題について質問", systemImage: "bubble.left.and.bubble.right") }
                 .font(settings.font(-3))
+            Button("この問題のフィードバック", action: report).font(settings.font(-3))
         }.font(settings.font()).lineSpacing(settings.spacing)
         .onChange(of: choice) { _, selection in
             let target: Anchor = selection == nil ? .choice(1) : .result

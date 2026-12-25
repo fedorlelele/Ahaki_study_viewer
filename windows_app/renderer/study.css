@@ -103,7 +103,7 @@ summary:hover { background: var(--accent-soft); }
 .problem-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 #metadata { display: flex; align-items: baseline; gap: .7em; flex-wrap: wrap; font-size: max(16px,.84rem); font-weight: 650; }
 #serial { font-size: .9em; font-variant-numeric: tabular-nums; color: var(--accent); }
-.audio-tools, #question-nav, #retry, .ask { font-size: max(14px,.7rem); }
+.audio-tools, #question-nav, #retry, .problem-actions { font-size: max(14px,.7rem); }
 #exam-info { font-size: max(14px,.69rem); color: var(--muted); margin: .38em 0 1.4em; }
 .reading-text {
   display: block; field-sizing: content; width: 100%; min-width: 0; min-height: 1lh;
@@ -127,7 +127,8 @@ summary:hover { background: var(--accent-soft); }
 #answer-note { margin: .35em 0; }
 #explanation-wrap { margin: .65em 0; }
 #explanation { white-space: pre-wrap; }
-.ask { margin: 1em 0; font-weight: 650; color: var(--accent); border-color: var(--accent); }
+.problem-actions { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0; }
+.ask { font-weight: 650; color: var(--accent); border-color: var(--accent); }
 #question-nav { border-top: var(--border-width) solid var(--line); padding-top: 1em; }
 #chat-panel { grid-column: 3; min-width: 0; min-height: 0; border-left: var(--border-width) solid var(--line); overflow: auto; }
 #error { position: fixed; inset: auto 12px 12px; z-index: 10; background: var(--paper); color: var(--ink); border: 2px solid var(--accent); padding: 8px 16px; font-size: max(16px,.75rem); }

@@ -7,6 +7,8 @@
   <title>ASV — あはき国家試験 過去問題集</title>
   <link rel="stylesheet" href="./study.css">
   <link rel="stylesheet" href="./chat.css">
+  <link rel="stylesheet" href="../shared/feedback.css">
+  <script src="../shared/feedback.js"></script>
   <script type="module" src="./study.js"></script>
   <script type="module" src="./chat.mjs"></script>
 </head>
@@ -17,6 +19,7 @@
     <div class="tools" aria-label="表示と設定">
       <button id="toggle-results" aria-controls="lookup" aria-expanded="true">問題一覧</button>
       <div class="size-tools" role="group" aria-label="文字サイズ"><button id="smaller" aria-label="文字を縮小">−</button><button id="larger" aria-label="文字を拡大">＋</button></div>
+      <button id="feedback-open" aria-haspopup="dialog">フィードバック</button>
       <button id="settings-open" aria-haspopup="dialog">設定</button>
     </div>
   </header>
@@ -76,7 +79,10 @@
             <button id="deep-reading-mode" type="button" aria-pressed="false" hidden>カーソルで読む</button>
             <div id="deep-body" class="chat-markdown"></div>
           </section>
-          <button id="ask" class="ask" aria-controls="chat-panel">この問題について質問</button>
+          <div class="problem-actions">
+            <button id="ask" class="ask" aria-controls="chat-panel">この問題について質問</button>
+            <button id="problem-feedback" type="button" aria-haspopup="dialog">この問題のフィードバック</button>
+          </div>
           <nav aria-label="問題の移動" id="question-nav">
             <button id="prev">前の問題</button><span id="position"></span><button id="next">次の問題</button>
           </nav>

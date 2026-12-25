@@ -269,8 +269,12 @@ async function checkDesktopSharing(session, page) {
     const qaButton = page.locator('#community-open'), deepButton = page.locator('#deep-open');
     await qaButton.focus(); await qaButton.press('Tab');
     assert.ok(await deepButton.evaluate(el => el === document.activeElement));
-    const qaRect = await qaButton.boundingBox(), deepRect = await deepButton.boundingBox();
-    assert.ok(Math.abs(qaRect.y - deepRect.y) < 2 && qaRect.x < deepRect.x);
+    // Tab can still be scrolling the reader. Sample both buttons in the same frame.
+    const [qaRect,deepRect] = await page.evaluate(() => ['community-open','deep-open'].map(id=>{
+      const {x,y} = document.getElementById(id).getBoundingClientRect();
+      return {x,y};
+    }));
+    assert.ok(Math.abs(qaRect.y - deepRect.y) < 2 && qaRect.x < deepRect.x, JSON.stringify({qaRect,deepRect}));
     await deepButton.press('Enter');
     assert.ok(await panel.isHidden());
     await page.locator('#deep-body').getByRole('heading',{name:'学習の要点'}).waitFor();
@@ -465,6 +469,24 @@ try {
   const {page,errors} = current;
   assert.equal(await page.locator('#serial').innerText(),'A01-001');
   await checkNativeMenu(current.session, page);
+  const report = page.locator('#asv-feedback-dialog');
+  await page.locator('#feedback-open').click();
+  await report.waitFor({timeout:5000});
+  assert.equal(await report.locator('[name=category]').inputValue(),'request');
+  assert.equal(await report.locator('[name=serial]').inputValue(),'');
+  await page.keyboard.press('Escape');
+  await report.waitFor({state:'detached'});
+  await page.locator('#problem-feedback').click();
+  assert.equal(await report.locator('[name=serial]').inputValue(),'A01-001');
+  await report.locator('[name=message]').fill('オフライン送信テスト');
+  await page.keyboard.press('Control+3');
+  assert.ok(await page.locator('#solution').isHidden());
+  await report.locator('.asv-submit').click();
+  await report.getByRole('alert').filter({hasText:'オフライン'}).waitFor({timeout:5000});
+  assert.equal(await report.locator('[name=message]').inputValue(),'オフライン送信テスト');
+  await report.locator('.asv-cancel').click();
+  await report.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(() => document.activeElement.id),'problem-feedback');
   const count=await page.locator('#result-count').innerText();
   assert.ok(parseInt(count.replaceAll(',',''),10)>10000,count);
   const originalSize = await current.session.evaluate(({BrowserWindow}) => {

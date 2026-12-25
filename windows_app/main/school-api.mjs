@@ -46,10 +46,10 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
     }
     const data = await response.json().catch(() => ({}))
     if (!response.ok) {
-      let message = url.startsWith(worker) ? data?.message : null
+      let message = (url.startsWith(worker) || url === workerURL + '/feedback') ? data?.message : null
       if (url.endsWith('/verify')) message = '確認コードが違うか、有効期限が切れています。最新のメールにある6桁のコードを入力してください。'
       if (url.endsWith('/otp')) message = '確認コードを送信できません。メールアドレスと接続を確認してください。'
-      if (!url.startsWith(worker) && response.status === 429) message = 'しばらく待ってからもう一度お試しください。'
+      if (url.startsWith(supabaseURL) && response.status === 429) message = 'しばらく待ってからもう一度お試しください。'
       const error = new Error(message || (response.status === 400 || response.status === 401 ?
         '学校アカウントのメールアドレスとパスワードを確認して、ログインし直してください。' :
         '学校のサービスを利用できません（HTTP ' + response.status + '）。'))
@@ -148,6 +148,16 @@ export function createSchoolAPI({store, fetchImpl = fetch}) {
       const attempt = ++authVersion
       const data = await auth('token?grant_type=password', {email:email.trim(), password}, AbortSignal.timeout(30000))
       completeLogin(data, attempt, remember)
+    },
+    async submitFeedback({request_id, category, serial, tag, message}) {
+      const headers = {'Content-Type':'application/json'}
+      const scope = lifetime.signal
+      if (session) headers.Authorization = 'Bearer ' + await token()
+      const body = JSON.stringify({request_id, source:'windows', category, serial, tag, message})
+      const result = await json(workerURL + '/feedback', {method:'POST', headers, body,
+        signal:AbortSignal.any([scope,AbortSignal.timeout(25000)])})
+      if (result?.ok !== true || !Number.isSafeInteger(result.id) || result.id < 1) throw new Error('受付結果を確認できません。もう一度送信してください。')
+      return {ok:true,id:result.id}
     },
     async profile() {
       const profile = await request('/session')

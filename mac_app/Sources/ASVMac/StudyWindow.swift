@@ -4,6 +4,7 @@ import SwiftUI
 struct StudyCommandContext {
     let run: (StudyAction) -> Void
     let available: (StudyAction) -> Bool
+    let feedback: () -> Void
 }
 
 private struct StudyContextKey: FocusedValueKey { typealias Value = StudyCommandContext }
@@ -26,6 +27,7 @@ struct StudyWindow: View {
     @EnvironmentObject private var settings: Preferences
     @EnvironmentObject private var speech: Narrator
     @EnvironmentObject private var model: StudySession
+    @State private var feedbackTarget: FeedbackTarget?
     @State private var chatVisible = false
     @State private var chatFocusRequest = 0
     @State private var hidSearchForChat = false
@@ -77,11 +79,19 @@ struct StudyWindow: View {
                 .help(chatVisible ? "質問サイドバーを閉じる" : "AIへの質問サイドバーを開く")
             }
             ToolbarItem {
+                Button { openFeedback() } label: {
+                    Label("フィードバックを送る", systemImage: "envelope")
+                }.help("フィードバックを送る")
+            }
+            ToolbarItem {
                 SettingsLink { Label("設定", systemImage: "slider.horizontal.3") }
                     .help("表示・読み上げ・キーボードの設定")
             }
         }
-        .focusedSceneValue(\.studyCommands, StudyCommandContext(run: perform, available: available))
+        .focusedSceneValue(\.studyCommands, studyCommands)
+        .sheet(item: $feedbackTarget) { target in
+            FeedbackSheet(serial: target.serial)
+        }
         .sheet(isPresented: $showingSubjectBrowser, onDismiss: {
             if focusBrowsedQuestion {
                 focusBrowsedQuestion = false
@@ -105,9 +115,20 @@ struct StudyWindow: View {
         }
         .onChange(of: model.selectedID) { _, _ in
             speech.stop()
-            if settings.autoRead, let problem = model.current { speech.read(problem.questionText, rate: settings.rate) }
+            if feedbackTarget == nil, settings.autoRead, let problem = model.current { speech.read(problem.questionText, rate: settings.rate) }
         }
         .onDisappear { speech.stop() }
+    }
+
+    private var studyCommands: StudyCommandContext? {
+        guard feedbackTarget == nil, !showingSubjectBrowser else { return nil }
+        return StudyCommandContext(run: perform, available: available, feedback: { openFeedback() })
+    }
+
+    private func openFeedback(_ serial: String = "") {
+        guard feedbackTarget == nil, !showingSubjectBrowser else { return }
+        speech.stop()
+        feedbackTarget = FeedbackTarget(serial: serial)
     }
 
     private var studyContent: some View {
@@ -119,7 +140,7 @@ struct StudyWindow: View {
                     ScrollView {
                         QuestionReader(problem: problem, choice: model.choice, headingFocused: $headingFocused,
                                        respond: answer, retry: { perform(.retry) }, read: { perform(.read) },
-                                       ask: { perform(.ask) }, reveal: { scroll.scrollTo($0, anchor: .top) })
+                                       ask: { perform(.ask) }, report: { openFeedback(problem.id) }, reveal: { scroll.scrollTo($0, anchor: .top) })
                             .id(problem.id)
                             .frame(maxWidth: 820, alignment: .leading)
                             .padding(.horizontal, 28).padding(.vertical, 24)
@@ -277,7 +298,7 @@ struct StudyWindow: View {
     }
 
     private func available(_ action: StudyAction) -> Bool {
-        guard !showingSubjectBrowser else { return false }
+        guard feedbackTarget == nil, !showingSubjectBrowser else { return false }
         if let number = action.choiceNumber {
             return model.choice == nil && (model.current?.choices.indices.contains(number - 1) == true)
         }
